@@ -53,6 +53,8 @@ function searchPath(name: string): string | null {
 /** Acha um executável no PATH do usuário; devolve o próprio nome se não achar. */
 export function resolveBin(name: string, override?: string): string {
   if (override) return override;
+  // O nome vai para o shell de login lá embaixo: só nomes simples de executável.
+  if (!/^[\w.-]+$/.test(name)) return name;
   const hit = cache.get(name);
   if (hit) return hit;
   const direct = searchPath(name);
