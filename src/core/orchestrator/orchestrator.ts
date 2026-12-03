@@ -1,74 +1,24 @@
 // Orquestrador: cria, monitora e para os agentes paralelos.
 //
-// Cada agente é um processo `claude -p --output-format stream-json` separado,
-// rodando no próprio git worktree (branch própria). Isso evita o cenário clássico
-// de vários agentes na mesma pasta apagando o trabalho uns dos outros.
-import { execFile, type ChildProcess } from 'node:child_process';
+// Cada agente é uma CLI (Claude Code, OpenCode…) rodando sem tela, no próprio git worktree
+// (branch própria). Isso evita o cenário clássico de vários agentes na mesma pasta apagando
+// o trabalho uns dos outros. O que muda de uma CLI para outra fica nos backends
+// (src/core/backends); onde o processo roda fica no ExecutionTarget (src/core/exec).
+import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { promisify } from 'node:util';
-import { execFileSync } from 'node:child_process';
-import { opencodeBin, spawnBin, spawnClaude } from '../backends/resolveBin';
-import type { AgentEvent, AgentSnapshot, BoardMessage, FeedItem, IntegrationResult, Settings, WorkerAgent } from '../types';
+import { mkdirSync } from 'node:fs';
+import { backend as registry } from '../backends/registry';
+import type { AgentBackend, AgentRef, ExecutionTarget, NEvent, Workspace, WorkerCtx } from '../backends/types';
+import { TerminalTarget } from '../exec/terminal';
+import type { AgentEvent, AgentSnapshot, BoardMessage, FeedItem, IntegrationResult, Settings, WorkerPermission } from '../types';
+import { short } from '../util/text';
+import { createWorktree, diffStat, git, mergeBranch } from './git';
 import { REVIEWER_PROMPT, WORKER_PROMPT } from './prompts';
 
-const run = promisify(execFile);
 const FEED_LIMIT = 600;
 
-/**
- * Comandos que os agentes paralelos nunca podem rodar.
- * Atenção: bloqueio por padrão de texto é uma rede de segurança, não uma garantia
- * (`bash -c "..."` ou um script podem contornar). O isolamento por worktree é a proteção principal.
- */
-export const DENY_RULES = [
-  'Bash(git push *)',
-  'Bash(git push)',
-  'Bash(git reset --hard *)',
-  'Bash(git reset --hard)',
-  'Bash(git clean *)',
-  'Bash(git rebase *)',
-  'Bash(git branch -D *)',
-  'Bash(git worktree *)',
-  'Bash(git checkout main*)',
-  'Bash(git checkout master*)',
-  'Bash(git switch *)',
-  'Bash(rm -rf *)',
-  'Bash(rm -fr *)',
-  'Bash(sudo *)',
-  'Bash(*DROP DATABASE*)',
-  'Bash(*drop database*)',
-  'Bash(*DROP TABLE*)',
-  'Bash(*drop table*)',
-  'Bash(*TRUNCATE*)',
-  'Bash(*prisma migrate reset*)',
-  'Bash(*db push --force-reset*)',
-];
-
-/** As mesmas regras de DENY_RULES, no formato do OpenCode (padrões do comando bash). */
-export const OPENCODE_DENY: Record<string, 'deny'> = Object.fromEntries(
-  DENY_RULES.map((r) => [r.replace(/^Bash\((.*)\)$/, '$1'), 'deny' as const]),
-);
-
-/** Versão principal do OpenCode instalado (a 2.x precisa de --standalone para respeitar a config de cada agente). */
-let opencodeMajor: number | null = null;
-function opencodeVersion(): number {
-  if (opencodeMajor !== null) return opencodeMajor;
-  try {
-    const v = execFileSync(opencodeBin(), ['--version'], { encoding: 'utf8', timeout: 15000, shell: process.platform === 'win32' });
-    opencodeMajor = Number(/(\d+)\./.exec(v)?.[1] ?? 1);
-  } catch {
-    opencodeMajor = 1;
-  }
-  return opencodeMajor;
-}
-
-/** Nomes das ferramentas do OpenCode no mesmo formato das do Claude Code, para o resumo e as cores. */
-const OPENCODE_TOOL: Record<string, string> = {
-  bash: 'Bash', read: 'Read', edit: 'Edit', write: 'Write', patch: 'Edit', multiedit: 'MultiEdit',
-  glob: 'Glob', grep: 'Grep', list: 'Glob', webfetch: 'WebFetch', websearch: 'WebSearch',
-  task: 'Task', todowrite: 'TodoWrite', todoread: 'TodoWrite',
-};
+/** Permissão das configurações → o que o agente pode fazer com comandos de shell. */
+const COMMANDS: Record<WorkerPermission, WorkerCtx['commands']> = { safe: 'none', standard: 'guarded', full: 'bypass' };
 
 interface AgentRuntime {
   snap: AgentSnapshot;
@@ -80,8 +30,6 @@ interface AgentRuntime {
   flushTimer?: NodeJS.Timeout;
   waiters: Array<() => void>;
   queuedPrompt?: { text: string; resume: boolean };
-  /** Última resposta em texto (o OpenCode não manda um evento final com o resumo). */
-  lastText?: string;
   /** Token do endpoint MCP só deste agente (quadro de mensagens). */
   token: string;
   /** Até onde este agente já leu o quadro. */
@@ -109,68 +57,11 @@ export interface SpawnRequest {
 
 const TERMINAL = new Set(['done', 'failed', 'stopped']);
 const settled = (rt: { snap: { status: string }; settled?: boolean }) => TERMINAL.has(rt.snap.status) && rt.settled === true;
-const gitRun = (args: string[], cwd: string) => run('git', args, { cwd, maxBuffer: 16 * 1024 * 1024 }).then((r) => r.stdout.trim());
 
-/** Se o repositório não tem nome/email do git, usa um genérico só para os commits do zAgent. */
-async function gitIdentity(cwd: string): Promise<string[]> {
-  try {
-    if ((await gitRun(['config', 'user.email'], cwd)) && (await gitRun(['config', 'user.name'], cwd))) return [];
-  } catch { /* sem configuração */ }
-  return ['-c', 'user.name=zAgent', '-c', 'user.email=zagent@localhost'];
-}
-
-function slug(s: string): string {
-  return (
-    s
-      .normalize('NFD')
-      .replace(/[̀-ͯ]/g, '')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 24) || 'agente'
-  );
-}
-
-function short(s: string, n: number): string {
-  const one = s.replace(/\s+/g, ' ').trim();
-  return one.length > n ? one.slice(0, n - 1) + '…' : one;
-}
-
-/** Uma linha legível para cada chamada de ferramenta. */
-export function summarizeTool(name: string, input: Record<string, unknown> = {}): string {
-  if (input.filePath && !input.file_path) input = { ...input, file_path: input.filePath };
-  const s = (k: string) => (typeof input[k] === 'string' ? (input[k] as string) : '');
-  const file = (p: string) => p.split(/[\\/]/).slice(-2).join('/');
-  switch (name) {
-    case 'Bash':
-      return short(s('command'), 140);
-    case 'Read':
-    case 'Edit':
-    case 'Write':
-    case 'MultiEdit':
-    case 'NotebookEdit':
-      return file(s('file_path') || s('notebook_path'));
-    case 'Glob':
-    case 'Grep':
-      return short(s('pattern'), 100);
-    case 'WebFetch':
-      return short(s('url'), 100);
-    case 'WebSearch':
-      return short(s('query'), 100);
-    case 'Task':
-    case 'Agent':
-      return short(s('description') || s('prompt'), 100);
-    case 'TodoWrite':
-      return 'atualizou a lista de tarefas';
-    default:
-      return short(JSON.stringify(input), 100);
-  }
-}
-
-function contentText(c: unknown): string {
-  if (typeof c === 'string') return c;
-  if (Array.isArray(c)) return c.map((b) => (b && typeof b === 'object' && 'text' in b ? String(b.text) : '')).join('\n');
-  return '';
+/** Dependências trocáveis (os testes usam um backend e um alvo falsos). */
+export interface OrchestratorDeps {
+  target?: ExecutionTarget;
+  backend?: (id: string) => AgentBackend;
 }
 
 export class Orchestrator {
@@ -181,11 +72,18 @@ export class Orchestrator {
   private mcpBase = '';
   private mainBoardCursor = 0;
 
+  private target: ExecutionTarget;
+  private backendOf: (id: string) => AgentBackend;
+
   constructor(
     private settings: () => Settings,
     private emit: (ev: AgentEvent) => void,
     private settingsDir: string,
-  ) {}
+    deps: OrchestratorDeps = {},
+  ) {
+    this.target = deps.target ?? new TerminalTarget();
+    this.backendOf = deps.backend ?? registry;
+  }
 
   list(): AgentSnapshot[] {
     return this.order.map((id) => this.agents.get(id)!.snap);
@@ -318,7 +216,9 @@ export class Orchestrator {
       rt.baseRef = req.existing.baseRef;
     } else if (req.isolate ?? cfg.isolate) {
       try {
-        await this.makeWorktree(rt, cfg.workspace);
+        const ws = await this.target.prepare(this.ref(rt), cfg.workspace);
+        if (!ws) throw new Error('a pasta não é um repositório git');
+        this.useWorkspace(rt, ws);
       } catch (e) {
         this.push(rt, 'stderr', `Sem worktree isolado (${(e as Error).message.split('\n')[0]}). Rodando na pasta do projeto.`);
       }
@@ -352,7 +252,7 @@ export class Orchestrator {
       this.finish(rt, 'stopped', 'Cancelado antes de começar.');
     } else if (rt.proc && rt.snap.status === 'running') {
       rt.snap.status = 'stopped';
-      killTree(rt.proc);
+      this.target.stop(rt.proc, this.ref(rt));
     } else if (rt.snap.status === 'running') {
       // Ainda preparando (juntando branches): não há processo para matar.
       void this.finish(rt, 'stopped', 'Parado por você.');
@@ -443,13 +343,11 @@ export class Orchestrator {
     for (const d of deps) {
       let merged = '';
       if (rt.snap.isolated && d.snap.branch && d.snap.branch !== rt.snap.branch) {
-        try {
-          const id = await gitIdentity(rt.snap.cwd);
-          await gitRun([...id, 'merge', '--no-ff', '--no-edit', '-m', `zagent: traz o trabalho de ${d.snap.name}`, d.snap.branch], rt.snap.cwd);
+        const r = await mergeBranch(rt.snap.cwd, d.snap.branch, `zagent: traz o trabalho de ${d.snap.name}`);
+        if (r.ok) {
           merged = ' (o código dela já está nesta pasta)';
           this.push(rt, 'system', `Juntou a branch de ${d.snap.name}: ${d.snap.branch}`);
-        } catch (e) {
-          await gitRun(['merge', '--abort'], rt.snap.cwd).catch(() => {});
+        } else {
           merged = ` (NÃO foi possível juntar a branch ${d.snap.branch} por conflito; veja com git diff se precisar)`;
           this.push(rt, 'stderr', `Conflito ao juntar ${d.snap.branch}; começando sem o código dessa etapa.`);
         }
@@ -463,11 +361,9 @@ export class Orchestrator {
   private async autoCommit(rt: AgentRuntime): Promise<void> {
     if (!rt.snap.isolated) return;
     try {
-      if (!(await gitRun(['status', '--porcelain'], rt.snap.cwd))) return;
-      await gitRun(['add', '-A'], rt.snap.cwd);
-      const id = await gitIdentity(rt.snap.cwd);
-      await gitRun([...id, 'commit', '-q', '-m', `zagent(${rt.snap.name}): trabalho não commitado do agente`], rt.snap.cwd);
-      this.push(rt, 'system', 'O zAgent commitou as mudanças que o agente deixou sem commit.');
+      if (await this.target.collect(this.workspace(rt), this.ref(rt))) {
+        this.push(rt, 'system', 'O zAgent commitou as mudanças que o agente deixou sem commit.');
+      }
     } catch (e) {
       this.push(rt, 'stderr', `Não consegui commitar as mudanças restantes: ${(e as Error).message.split('\n')[0]}`);
     }
@@ -488,26 +384,17 @@ export class Orchestrator {
     const skipped = chosen.filter((a) => !ready.includes(a)).map((a) => `${a.snap.name} (${a.snap.status})`);
     if (!ready.length) throw new Error('Nenhum agente concluído com branch própria para juntar.');
 
-    const top = await gitRun(['rev-parse', '--show-toplevel'], cfg.workspace);
-    const base = await gitRun(['rev-parse', 'HEAD'], top);
-    const id = randomUUID().slice(0, 6);
-    const branch = `zagent/integracao-${id}`;
-    const path = join(top, '.zagent', 'worktrees', `integracao-${id}`);
-    mkdirSync(join(top, '.zagent', 'worktrees'), { recursive: true });
-    await gitRun(['worktree', 'add', '-b', branch, path, base], top);
+    const top = await git(['rev-parse', '--show-toplevel'], cfg.workspace);
+    const ws = await createWorktree(top, `integracao-${randomUUID().slice(0, 6)}`);
+    const branch = ws.branch!;
+    const path = ws.cwd;
 
-    const ident = await gitIdentity(path);
     const merged: string[] = [];
     const conflicts: IntegrationResult['conflicts'] = [];
     for (const a of ready) {
-      try {
-        await gitRun([...ident, 'merge', '--no-ff', '--no-edit', '-m', `zagent: integra ${a.snap.name}`, a.snap.branch!], path);
-        merged.push(a.snap.name);
-      } catch {
-        const files = (await gitRun(['diff', '--name-only', '--diff-filter=U'], path).catch(() => '')).split('\n').filter(Boolean);
-        await gitRun(['merge', '--abort'], path).catch(() => {});
-        conflicts.push({ agent: a.snap.name, branch: a.snap.branch!, files });
-      }
+      const r = await mergeBranch(path, a.snap.branch!, `zagent: integra ${a.snap.name}`);
+      if (r.ok) merged.push(a.snap.name);
+      else conflicts.push({ agent: a.snap.name, branch: a.snap.branch!, files: r.files });
     }
 
     const result: IntegrationResult = { branch, path, merged, conflicts, skipped };
@@ -517,102 +404,27 @@ export class Orchestrator {
         task: REVIEWER_PROMPT(merged, conflicts, opts.instructions),
         origin: 'claude',
         role: 'reviewer',
-        existing: { cwd: path, branch, baseRef: base },
+        existing: { cwd: path, branch, baseRef: ws.baseRef! },
       });
       result.reviewer = rev.name;
     }
     return result;
   }
 
-  private async makeWorktree(rt: AgentRuntime, workspace: string): Promise<void> {
-    const git = (args: string[], cwd = workspace) => run('git', args, { cwd }).then((r) => r.stdout.trim());
-    const top = await git(['rev-parse', '--show-toplevel']);
-    const base = await git(['rev-parse', 'HEAD']);
-    const commonDir = resolve(top, await git(['rev-parse', '--git-common-dir'], top));
-    // Mantém os worktrees fora do `git status` do projeto.
-    const exclude = join(commonDir, 'info', 'exclude');
-    mkdirSync(join(commonDir, 'info'), { recursive: true });
-    const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
-    if (!current.split(/\r?\n/).includes('.zagent/')) appendFileSync(exclude, `${current.endsWith('\n') || !current ? '' : '\n'}.zagent/\n`);
-
-    const dirName = `${slug(rt.snap.name)}-${rt.snap.id}`;
-    const branch = `zagent/${dirName}`;
-    const path = join(top, '.zagent', 'worktrees', dirName);
-    mkdirSync(join(top, '.zagent', 'worktrees'), { recursive: true });
-    await git(['worktree', 'add', '-b', branch, path, base], top);
-    rt.snap.cwd = path;
-    rt.snap.branch = branch;
-    rt.snap.isolated = true;
-    rt.baseRef = base;
-    this.push(rt, 'system', `Worktree isolado: branch ${branch}`);
+  private ref(rt: AgentRuntime): AgentRef {
+    return { id: rt.snap.id, name: rt.snap.name };
   }
 
-  private workerArgs(rt: AgentRuntime, resume: boolean): string[] {
-    const cfg = this.settings();
-    mkdirSync(this.settingsDir, { recursive: true });
-    const settingsFile = join(this.settingsDir, `worker-${rt.snap.id}.json`);
-    const allow =
-      cfg.workerPermission === 'safe'
-        ? ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'TodoWrite']
-        : ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'TodoWrite', 'Bash'];
-    if (this.mcpBase) allow.push('mcp__zagent__board_post', 'mcp__zagent__board_read');
-    writeFileSync(settingsFile, JSON.stringify({ permissions: { allow, deny: DENY_RULES } }, null, 2));
-
-    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--settings', settingsFile];
-    const mcp = this.workerMcp(rt);
-    if (mcp) {
-      const mcpFile = join(this.settingsDir, `worker-${rt.snap.id}.mcp.json`);
-      writeFileSync(mcpFile, JSON.stringify({ mcpServers: { zagent: { type: 'http', url: mcp.url, headers: mcp.headers } } }), { mode: 0o600 });
-      args.push('--mcp-config', mcpFile);
-    }
-    if (cfg.workerPermission === 'full') args.push('--dangerously-skip-permissions');
-    else args.push('--permission-mode', 'acceptEdits');
-    if (cfg.workerModel) args.push('--model', cfg.workerModel);
-    if (resume && rt.snap.sessionId) args.push('--resume', rt.snap.sessionId);
-    else args.push('--append-system-prompt', WORKER_PROMPT);
-    return args;
+  private workspace(rt: AgentRuntime): Workspace {
+    return { cwd: rt.snap.cwd, branch: rt.snap.branch, baseRef: rt.baseRef, isolated: rt.snap.isolated };
   }
 
-  /** Argumentos do `opencode run`: config própria (permissões + instruções) via OPENCODE_CONFIG. */
-  private opencodeArgs(rt: AgentRuntime, resume: boolean): { args: string[]; env: Record<string, string> } {
-    const cfg = this.settings();
-    mkdirSync(this.settingsDir, { recursive: true });
-    const promptFile = join(this.settingsDir, 'worker-prompt.md');
-    writeFileSync(promptFile, WORKER_PROMPT);
-    // A última regra que casa vence: "*" primeiro, bloqueios depois.
-    const bash = cfg.workerPermission === 'safe' ? 'deny' : { '*': 'allow', ...OPENCODE_DENY };
-    const permission = {
-      '*': 'allow',
-      edit: 'allow',
-      bash,
-      // Fica dentro do worktree: nada de mexer em pastas de fora.
-      external_directory: cfg.workerPermission === 'full' ? 'allow' : 'deny',
-    };
-    const configFile = join(this.settingsDir, `worker-${rt.snap.id}.opencode.json`);
-    const mcp = this.workerMcp(rt);
-    writeFileSync(
-      configFile,
-      JSON.stringify(
-        {
-          permission,
-          instructions: [promptFile],
-          ...(mcp ? { mcp: { zagent: { type: 'remote', url: mcp.url, headers: mcp.headers, enabled: true } } } : {}),
-        },
-        null,
-        2,
-      ),
-      { mode: 0o600 },
-    );
-
-    // --auto: no modo sem tela, pedidos de permissão viram "sim"; os "deny" continuam valendo.
-    // --dir: o OpenCode decide a pasta do projeto pela variável PWD, não pela pasta do processo.
-    // Sem isso, um agente "isolado" roda na pasta de onde o zAgent foi aberto.
-    const args = ['run', '--format', 'json', '--auto', '--dir', rt.snap.cwd];
-    if (opencodeVersion() >= 2) args.push('--standalone', '--archived');
-    // O modelo do OpenCode é "provedor/modelo"; aliases do Claude (sonnet, haiku) não servem aqui.
-    if (cfg.workerModel.includes('/')) args.push('--model', cfg.workerModel);
-    if (resume && rt.snap.sessionId) args.push('--session', rt.snap.sessionId);
-    return { args, env: { OPENCODE_CONFIG: configFile } };
+  private useWorkspace(rt: AgentRuntime, ws: Workspace): void {
+    rt.snap.cwd = ws.cwd;
+    rt.snap.branch = ws.branch;
+    rt.snap.isolated = ws.isolated;
+    rt.baseRef = ws.baseRef;
+    if (ws.branch) this.push(rt, 'system', `Worktree isolado: branch ${ws.branch}`);
   }
 
   /** Endpoint MCP só deste agente: dá acesso ao quadro de mensagens e a mais nada. */
@@ -637,33 +449,39 @@ export class Orchestrator {
       if (rt.snap.status !== 'running') return; // parado enquanto preparava
     }
 
-    const backend: WorkerAgent = rt.snap.backend;
-    const label = backend === 'opencode' ? 'opencode' : 'claude';
-    rt.lastText = undefined;
+    const cfg = this.settings();
+    const ref = this.ref(rt);
+    let backend: AgentBackend;
     let proc: ChildProcess;
     try {
-      if (backend === 'opencode') {
-        const { args, env } = this.opencodeArgs(rt, prompt.resume);
-        rt.snap.model ??= this.settings().workerModel.includes('/') ? this.settings().workerModel : 'padrão do OpenCode';
-        proc = spawnBin(opencodeBin(), args, {
-          cwd: rt.snap.cwd,
-          env: { ...process.env, ...env, PWD: rt.snap.cwd, ZAGENT_AGENT: rt.snap.name },
-          stdio: ['pipe', 'pipe', 'pipe'],
-        });
-      } else {
-        proc = spawnClaude(this.workerArgs(rt, prompt.resume), {
-          cwd: rt.snap.cwd,
-          env: { ...process.env, PWD: rt.snap.cwd, ZAGENT_AGENT: rt.snap.name },
-          stdio: ['pipe', 'pipe', 'pipe'],
-        });
-      }
+      backend = this.backendOf(rt.snap.backend);
+      mkdirSync(this.settingsDir, { recursive: true });
+      const launch = backend.workerCommand({
+        agent: ref,
+        prompt: text,
+        resumeId: prompt.resume ? rt.snap.sessionId : undefined,
+        cwd: rt.snap.cwd,
+        model: cfg.workerModel || undefined,
+        systemPrompt: WORKER_PROMPT,
+        commands: COMMANDS[cfg.workerPermission] ?? 'guarded',
+        exec: this.target.kind,
+        mcp: this.workerMcp(rt) ?? undefined,
+        runDir: this.settingsDir,
+      });
+      // Modelo do card até a CLI informar o real (o OpenCode não informa): o pedido, ou o padrão da CLI.
+      const m = launch.args.indexOf('--model');
+      rt.snap.model ??= m >= 0 ? launch.args[m + 1] : `padrão do ${backend.label}`;
+      proc = this.target.launch(launch, this.workspace(rt), ref);
     } catch (e) {
-      this.finish(rt, 'failed', `Não consegui iniciar o ${label}: ${(e as Error).message}`);
+      void this.finish(rt, 'failed', `Não consegui iniciar o ${rt.snap.backend}: ${(e as Error).message}`);
       return;
     }
     rt.proc = proc;
-    // O prompt vai pelo stdin: sem problemas de aspas/escape em nenhum sistema.
-    proc.stdin?.end(text);
+    const parser = backend.parser();
+    const apply = (evs: NEvent[]) => {
+      for (const ev of evs) this.apply(rt, ev);
+      this.scheduleFlush(rt);
+    };
 
     let buf = '';
     proc.stdout?.setEncoding('utf8');
@@ -673,7 +491,7 @@ export class Orchestrator {
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
-        if (line) (backend === 'opencode' ? this.onOpencodeLine(rt, line) : this.onLine(rt, line));
+        if (line) apply(parser.line(line));
       }
     });
     let errTail = '';
@@ -681,123 +499,46 @@ export class Orchestrator {
     proc.stderr?.on('data', (chunk: string) => {
       errTail = (errTail + chunk).slice(-2000);
     });
-    proc.on('error', (e) => this.finish(rt, 'failed', `Erro ao executar o ${label}: ${e.message}`));
+    proc.on('error', (e) => this.finish(rt, 'failed', `Erro ao executar o ${backend.id}: ${e.message}`));
     proc.on('close', (code) => {
-      if (buf.trim()) (backend === 'opencode' ? this.onOpencodeLine(rt, buf.trim()) : this.onLine(rt, buf.trim()));
+      if (buf.trim()) apply(parser.line(buf.trim()));
       rt.proc = undefined;
+      // Parado por você: o "final" da CLI (se vier) não conta.
       if (rt.snap.status === 'stopped') return this.finish(rt, 'stopped', 'Parado por você.');
-      if (rt.snap.status !== 'running') return; // já finalizado pelo evento "result"
-      // O OpenCode não manda evento final: sucesso = saiu com 0, e o resumo é a última resposta em texto.
-      if (code === 0 && rt.lastText !== undefined) return this.finish(rt, 'done', rt.lastText);
-      const msg = errTail.trim() ? short(errTail.trim(), 600) : `O processo saiu com código ${code}.`;
-      this.finish(rt, code === 0 ? 'done' : 'failed', msg);
+      apply(parser.end(code, errTail));
     });
     this.flush(rt);
   }
 
-  /** Eventos do `opencode run --format json` (step_start, text, tool_use, step_finish, error). */
-  private onOpencodeLine(rt: AgentRuntime, line: string): void {
-    let ev: any;
-    try {
-      ev = JSON.parse(line);
-    } catch {
-      return;
-    }
-    if (ev.sessionID) rt.snap.sessionId = ev.sessionID;
-    const part = ev.part ?? {};
-    switch (ev.type) {
+  /** Aplica um evento normalizado de qualquer CLI ao card do agente. */
+  private apply(rt: AgentRuntime, ev: NEvent): void {
+    const s = rt.snap;
+    switch (ev.t) {
+      case 'session':
+        s.sessionId = ev.id;
+        if (ev.model) s.model = ev.model;
+        break;
       case 'text':
-        if (typeof part.text === 'string' && part.text.trim()) {
-          const text: string = part.text.trim();
-          rt.lastText = text;
-          this.push(rt, 'text', text);
-          rt.snap.activity = short(text, 120);
-        }
+        this.push(rt, 'text', (ev.sub ? '↳ ' : '') + ev.text);
+        s.activity = short(ev.text, 120);
         break;
-      case 'tool_use': {
-        const st = part.state ?? {};
-        const name = OPENCODE_TOOL[part.tool] ?? part.tool ?? 'tool';
-        const summary = st.title && name !== 'Read' && name !== 'Edit' && name !== 'Write' ? short(String(st.title), 140) : summarizeTool(name, st.input ?? {});
-        rt.snap.toolCalls++;
-        rt.snap.activity = `${name} · ${summary}`;
-        this.push(rt, 'tool', summary, name);
-        if (st.status === 'error') {
-          const err = String(st.error ?? 'erro');
-          const blocked = /rule which prevents|permission|denied|not allowed/i.test(err);
-          this.push(rt, 'tool_error', (blocked ? 'Bloqueado: ' : '') + short(blocked ? `regra do zAgent impediu: ${summary}` : err, 400));
-        } else if (typeof st.metadata?.exit === 'number' && st.metadata.exit !== 0) {
-          this.push(rt, 'tool_error', short(`saiu com código ${st.metadata.exit}: ${String(st.output ?? '').trim()}`, 400));
-        }
+      case 'tool':
+        s.toolCalls++;
+        s.activity = `${ev.tool} · ${ev.summary}`;
+        this.push(rt, 'tool', (ev.sub ? '↳ ' : '') + ev.summary, ev.tool);
         break;
-      }
-      case 'step_finish':
-        rt.snap.turns++;
-        rt.snap.costUsd += Number(part.cost) || 0;
-        rt.snap.tokensOut += Number(part.tokens?.output) || 0;
+      case 'tool_error':
+        this.push(rt, 'tool_error', (ev.blocked ? 'Bloqueado: ' : '') + ev.text);
         break;
-      case 'error': {
-        const e = ev.error ?? part.error ?? ev;
-        const msg = typeof e === 'string' ? e : e?.data?.message ?? e?.message ?? JSON.stringify(e);
-        this.push(rt, 'tool_error', short(String(msg), 400));
-        rt.lastText = undefined;
-        this.finish(rt, 'failed', String(msg));
+      case 'usage':
+        s.tokensOut += ev.tokensOut ?? 0;
+        s.costUsd += ev.costUsd ?? 0;
+        s.turns += ev.turns ?? 0;
         break;
-      }
-    }
-    this.scheduleFlush(rt);
-  }
-
-  private onLine(rt: AgentRuntime, line: string): void {
-    let ev: any;
-    try {
-      ev = JSON.parse(line);
-    } catch {
-      return;
-    }
-    const sub = ev.parent_tool_use_id ? '↳ ' : '';
-    switch (ev.type) {
-      case 'system':
-        if (ev.subtype === 'init') {
-          rt.snap.sessionId = ev.session_id;
-          rt.snap.model = ev.model;
-        }
-        break;
-      case 'assistant': {
-        const usage = ev.message?.usage;
-        if (usage?.output_tokens) rt.snap.tokensOut += usage.output_tokens;
-        for (const b of ev.message?.content ?? []) {
-          if (b.type === 'text' && b.text?.trim()) {
-            this.push(rt, 'text', sub + b.text.trim());
-            rt.snap.activity = short(b.text, 120);
-          } else if (b.type === 'tool_use') {
-            const summary = summarizeTool(b.name, b.input);
-            rt.snap.toolCalls++;
-            rt.snap.activity = `${b.name} · ${summary}`;
-            this.push(rt, 'tool', sub + summary, b.name);
-          }
-        }
-        break;
-      }
-      case 'user':
-        for (const b of ev.message?.content ?? []) {
-          if (b.type === 'tool_result' && b.is_error) {
-            const text = contentText(b.content);
-            const blocked = /permission|denied|not allowed|bloque/i.test(text);
-            this.push(rt, 'tool_error', (blocked ? 'Bloqueado: ' : '') + short(text, 400));
-          }
-        }
-        break;
-      case 'result':
-        rt.snap.costUsd += ev.total_cost_usd ?? 0;
-        rt.snap.turns += ev.num_turns ?? 0;
-        if (ev.is_error || (ev.subtype && ev.subtype !== 'success')) {
-          this.finish(rt, 'failed', String(ev.result || ev.subtype || 'Falhou'));
-        } else {
-          this.finish(rt, 'done', String(ev.result ?? ''));
-        }
+      case 'final':
+        if (s.status === 'running') void this.finish(rt, ev.ok ? 'done' : 'failed', ev.text);
         break;
     }
-    this.scheduleFlush(rt);
   }
 
   private async finish(rt: AgentRuntime, status: AgentSnapshot['status'], text: string): Promise<void> {
@@ -813,7 +554,7 @@ export class Orchestrator {
       rt.snap.activity = status === 'stopped' ? 'Parado' : 'Falhou';
       this.push(rt, status === 'stopped' ? 'system' : 'tool_error', text);
     }
-    if (rt.proc && rt.snap.status !== 'running') killTree(rt.proc);
+    if (rt.proc && rt.snap.status !== 'running') this.target.stop(rt.proc, this.ref(rt));
     if (status === 'done') await this.autoCommit(rt);
     await this.computeDiff(rt);
     rt.settled = true;
@@ -825,20 +566,8 @@ export class Orchestrator {
 
   private async computeDiff(rt: AgentRuntime): Promise<void> {
     if (!rt.snap.isolated || !rt.baseRef) return;
-    try {
-      const opts = { cwd: rt.snap.cwd };
-      const stat = (await run('git', ['diff', '--shortstat', rt.baseRef], opts)).stdout.trim();
-      const untracked = (await run('git', ['ls-files', '--others', '--exclude-standard'], opts)).stdout
-        .split('\n')
-        .filter(Boolean).length;
-      const commits = (await run('git', ['rev-list', '--count', `${rt.baseRef}..HEAD`], opts)).stdout.trim();
-      const parts = [stat || 'nenhuma mudança'];
-      if (untracked) parts.push(`${untracked} arquivo(s) novo(s) fora do git`);
-      if (commits !== '0') parts.push(`${commits} commit(s)`);
-      rt.snap.diffStat = parts.join(' · ');
-    } catch {
-      /* worktree removido ou git indisponível: só não mostra o diff */
-    }
+    const stat = await diffStat(rt.snap.cwd, rt.baseRef);
+    if (stat) rt.snap.diffStat = stat;
   }
 
   private push(rt: AgentRuntime, kind: FeedItem['kind'], text: string, tool?: string): void {
@@ -858,15 +587,5 @@ export class Orchestrator {
     rt.flushTimer = undefined;
     const feed = rt.pending.splice(0);
     this.emit({ agent: { ...rt.snap }, feed });
-  }
-}
-
-function killTree(proc: ChildProcess): void {
-  if (proc.pid == null) return;
-  if (process.platform === 'win32') {
-    execFile('taskkill', ['/pid', String(proc.pid), '/T', '/F'], () => {});
-  } else {
-    proc.kill('SIGTERM');
-    setTimeout(() => proc.exitCode === null && proc.kill('SIGKILL'), 3000).unref();
   }
 }

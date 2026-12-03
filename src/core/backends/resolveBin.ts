@@ -98,11 +98,6 @@ function quoteWin(arg: string): string {
   return /[\s"&|<>^()]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg;
 }
 
-/** Inicia o claude como processo filho (usado pelos agentes paralelos). */
-export function spawnClaude(args: string[], opts: SpawnOptions): ChildProcess {
-  return spawnBin(claudeBin(), args, opts);
-}
-
 /** Inicia um executável qualquer, tratando o .cmd do Windows. */
 export function spawnBin(bin: string, args: string[], opts: SpawnOptions): ChildProcess {
   if (needsCmd(bin)) {

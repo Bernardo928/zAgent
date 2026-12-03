@@ -3,10 +3,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { binAvailable, claudeBin, opencodeBin } from '../core/backends/resolveBin';
+import { backend } from '../core/backends/registry';
+import type { Launch } from '../core/backends/types';
 import { startMcpServer } from '../core/mcp/server';
 import { Orchestrator } from '../core/orchestrator/orchestrator';
-import { MAIN_ALLOWED_TOOLS, MAIN_PROMPT, mcpConfigJson } from '../core/orchestrator/prompts';
+import { MAIN_PROMPT, mcpConfigJson } from '../core/orchestrator/prompts';
 import type { Settings, WorkerAgent, WorkerPermission } from '../core/types';
 import { runIntro, runOutro, type MainAgent } from './intro';
 import { Monitor } from './monitor';
@@ -174,7 +175,6 @@ interface SessionInfo {
   pid: number;
   workspace: string;
   mcpConfig: string;
-  promptFile: string;
   startedAt: number;
 }
 
@@ -187,52 +187,24 @@ function alive(pid: number): boolean {
   }
 }
 
-/** Acha um executável (PATH, pastas comuns de instalação e, por último, o shell de login). */
-function which(name: string): string | null {
-  return binAvailable(name) ? (name === 'opencode' ? opencodeBin() : name === 'claude' ? claudeBin() : name) : null;
-}
-
 const AGENT_LABEL: Record<MainAgent, string> = { claude: 'Claude Code', opencode: 'OpenCode' };
 
-/**
- * Config extra do OpenCode: liga o servidor MCP do zAgent e as instruções do agente principal.
- * Vai num arquivo próprio (OPENCODE_CONFIG), somado à config normal do usuário, sem alterá-la.
- */
-function opencodeConfig(s: SessionInfo): string {
+/** Comando do agente principal escolhido, ligado ao monitor da sessão. Grava os arquivos dele (MCP e instruções). */
+function mainLaunch(agent: MainAgent, s: SessionInfo, extra: string[]): Launch {
   const mcp = JSON.parse(readFileSync(s.mcpConfig, 'utf8')).mcpServers.zagent;
-  const file = join(RUN, `opencode-${s.pid}.json`);
-  writeFileSync(
-    file,
-    JSON.stringify({
-      $schema: 'https://opencode.ai/config.json',
-      mcp: { zagent: { type: 'remote', url: mcp.url, headers: mcp.headers, enabled: true } },
-      instructions: [s.promptFile],
-    }),
-    { mode: 0o600 },
-  );
-  chmodSync(file, 0o600);
-  return file;
-}
-
-/** Comando, argumentos e variáveis para abrir o agente principal escolhido. */
-function mainCommand(agent: MainAgent, s: SessionInfo, extra: string[]) {
-  if (agent === 'opencode') {
-    const bin = which('opencode') ?? 'opencode';
-    // Na 2.x, sem --standalone o OpenCode usa um servidor compartilhado e ignora a config extra.
-    const v2 = /^\D*(\d+)/.exec(spawnSync(bin, ['--version'], { encoding: 'utf8' }).stdout ?? '')?.[1];
-    const args = Number(v2) >= 2 ? ['--standalone', ...extra] : extra;
-    return { bin, args, env: { OPENCODE_CONFIG: opencodeConfig(s) } };
+  const launch = backend(agent).mainCommand!({
+    cwd: s.workspace,
+    mcp: { url: mcp.url, headers: mcp.headers },
+    systemPrompt: MAIN_PROMPT,
+    extra,
+    runDir: RUN,
+    tag: String(s.pid),
+  });
+  for (const f of launch.files) {
+    writeFileSync(f.path, f.content, { mode: f.mode ?? 0o600 });
+    chmodSync(f.path, f.mode ?? 0o600);
   }
-  return { bin: claudeBin(), args: claudeArgs(s, extra), env: {} as Record<string, string> };
-}
-
-function claudeArgs(s: SessionInfo, extra: string[]): string[] {
-  return [
-    '--mcp-config', s.mcpConfig,
-    '--append-system-prompt-file', s.promptFile,
-    '--allowedTools', MAIN_ALLOWED_TOOLS,
-    ...extra,
-  ];
+  return launch;
 }
 
 // ------------------------------------------------------------------ zagent monitor
@@ -246,9 +218,7 @@ async function runMonitor(p: Parsed): Promise<void> {
   const mcpConfig = join(RUN, `mcp-${process.pid}.json`);
   writeFileSync(mcpConfig, mcpConfigJson(mcp.url, mcp.token), { mode: 0o600 });
   chmodSync(mcpConfig, 0o600);
-  const promptFile = join(RUN, 'main-prompt.txt');
-  writeFileSync(promptFile, MAIN_PROMPT);
-  const info: SessionInfo = { pid: process.pid, workspace: p.settings.workspace, mcpConfig, promptFile, startedAt: Date.now() };
+  const info: SessionInfo = { pid: process.pid, workspace: p.settings.workspace, mcpConfig, startedAt: Date.now() };
   const sessionFile = join(RUN, `session-${process.pid}.json`);
   writeFileSync(sessionFile, JSON.stringify(info), { mode: 0o600 });
   if (p.readyFile) writeFileSync(p.readyFile, JSON.stringify(info), { mode: 0o600 });
@@ -260,7 +230,9 @@ async function runMonitor(p: Parsed): Promise<void> {
     orch.stopAll();
     monitor?.close();
     mcp.close();
-    for (const f of [mcpConfig, sessionFile, join(RUN, `opencode-${process.pid}.json`)]) rmSync(f, { force: true });
+    // Arquivos da sessão, inclusive os do agente principal (main-<pid>.*).
+    const mine = readdirSync(RUN).filter((f) => f.startsWith(`main-${process.pid}.`)).map((f) => join(RUN, f));
+    for (const f of [mcpConfig, sessionFile, ...mine]) rmSync(f, { force: true });
     if (process.env.ZAGENT_TMUX_SESSION) {
       spawnSync('tmux', ['kill-session', '-t', process.env.ZAGENT_TMUX_SESSION], { stdio: 'ignore' });
     }
@@ -297,7 +269,7 @@ function runMain(p: Parsed, agent: MainAgent): void {
   if (s.workspace !== p.settings.workspace) {
     process.stderr.write(`Aviso: o monitor está na pasta ${s.workspace}. Os agentes vão trabalhar lá.\n`);
   }
-  const cmd = mainCommand(agent, s, p.extra);
+  const cmd = mainLaunch(agent, s, p.extra);
   const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(cmd.bin);
   const child = spawn(cmd.bin, cmd.args, { stdio: 'inherit', cwd: s.workspace, shell, env: { ...process.env, ...cmd.env, PWD: s.workspace } });
   // /exit no agente principal fecha o zAgent: avisa o monitor para parar os agentes e sair.
@@ -325,7 +297,7 @@ function saveAgentChoice(agent: MainAgent): void {
 async function chooseAgent(p: Parsed): Promise<MainAgent | null> {
   if (p.agent) return p.agent;
   if (!process.stdout.isTTY || !process.stdin.isTTY) return p.savedAgent ?? 'claude';
-  const available = { claude: !!which('claude'), opencode: !!which('opencode') };
+  const available = { claude: !!backend('claude').resolve(), opencode: !!backend('opencode').resolve() };
   const choice = await runIntro({ skipAnimation: p.noIntro, initial: p.savedAgent, available });
   if (choice) saveAgentChoice(choice);
   return choice;
@@ -383,7 +355,7 @@ async function runAll(p: Parsed): Promise<void> {
   }
 
   // /exit no agente principal fecha a sessão inteira; o monitor recebe SIGHUP e para os agentes.
-  const cmd = mainCommand(agent, info, p.extra);
+  const cmd = mainLaunch(agent, info, p.extra);
   const envPrefix = Object.entries(cmd.env).map(([k, v]) => `${k}=${q(v)} `).join('');
   const mainLine = envPrefix + [cmd.bin, ...cmd.args].map(q).join(' ');
   const agentCmd = `${mainLine}; tmux kill-session -t ${q(session)}`;

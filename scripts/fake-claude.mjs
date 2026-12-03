@@ -2,7 +2,8 @@
 // "Claude" falso para testes: imita a saída stream-json do `claude -p` sem gastar tokens.
 // Palavras na tarefa mudam o comportamento: "falha" -> erro, "lento" -> demora mais.
 const args = process.argv.slice(2);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// FAKE_CLAUDE_FAST=1: sem pausas (testes unitários).
+const sleep = (ms) => new Promise((r) => setTimeout(r, process.env.FAKE_CLAUDE_FAST ? 0 : ms));
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 let prompt = '';
 process.stdin.setEncoding('utf8');
