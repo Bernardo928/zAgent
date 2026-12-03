@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { opencodeBin, spawnBin, spawnClaude } from '../backends/resolveBin';
 import type { AgentEvent, AgentSnapshot, BoardMessage, FeedItem, IntegrationResult, Settings, WorkerAgent } from '../types';
+import { REVIEWER_PROMPT, WORKER_PROMPT } from './prompts';
 
 const run = promisify(execFile);
 const FEED_LIMIT = 600;
@@ -68,31 +69,6 @@ const OPENCODE_TOOL: Record<string, string> = {
   glob: 'Glob', grep: 'Grep', list: 'Glob', webfetch: 'WebFetch', websearch: 'WebSearch',
   task: 'Task', todowrite: 'TodoWrite', todoread: 'TodoWrite',
 };
-
-const WORKER_PROMPT = `Você é um agente paralelo dentro do zAgent. Outros agentes trabalham ao mesmo tempo em outras partes do projeto.
-Regras:
-- Trabalhe SOMENTE na pasta atual. Ela é um git worktree só seu, numa branch só sua.
-- Nunca rode git push, reset --hard, rebase, nem troque de branch. Nunca apague testes para fazê-los passar.
-- Nunca apague, recrie ou migre bancos de dados.
-- Se algo bloquear você (teste falhando, dependência de outro agente, permissão negada), PARE e explique no resumo final. Não contorne.
-- Ao terminar, se puder rodar git, faça commit das suas mudanças nesta branch (git add -A && git commit -m "...").
-- Termine com um resumo curto: o que mudou, arquivos tocados, o que foi verificado e o que NÃO foi.
-Comunicação com os outros agentes (ferramentas board_read e board_post do servidor MCP "zagent"):
-- Logo no começo, rode board_read para ver avisos que já existem.
-- Quando mudar algo que afeta outros agentes (tipos, nomes, rotas de API, formato de dados, arquivos compartilhados), avise com board_post, curto e concreto.
-- Antes de terminar, rode board_read de novo e leve em conta o que chegou.
-- Não use o quadro para conversa fiada: cada mensagem custa tempo de todos.`;
-
-const REVIEWER_PROMPT = (merged: string[], conflicts: IntegrationResult['conflicts'], extra?: string) => `Você é o REVISOR DE INTEGRAÇÃO do zAgent.
-Esta pasta é uma branch de integração onde o zAgent juntou o trabalho destes agentes: ${merged.join(', ') || '(nenhum)'}.
-${conflicts.length ? `Estas branches NÃO entraram por conflito:\n${conflicts.map((c) => `- ${c.agent} (${c.branch}): ${c.files.join(', ')}`).join('\n')}\nTente trazer essas mudanças à mão (git show/diff da branch) e resolva o conflito com cuidado.\n` : ''}
-Seu trabalho:
-1. Descubra como o projeto é construído e testado (package.json, Makefile, README) e rode build e testes.
-2. Confira se as partes funcionam JUNTAS (tipos, imports, rotas, nomes que um agente mudou e outro usa).
-3. Corrija SÓ problemas de integração. Não reescreva o que funciona, não adicione funcionalidade, não apague testes.
-4. Faça commit das correções nesta branch.
-5. Termine com um relatório: o que rodou, o que passou, o que falhou, o que você corrigiu, e se a branch está pronta para merge.
-${extra ? `\nInstruções extras: ${extra}` : ''}`;
 
 interface AgentRuntime {
   snap: AgentSnapshot;
