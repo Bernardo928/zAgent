@@ -2,6 +2,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { showCommand } from '../../src/core/guard/display';
+import { tokenize, simples, HOME_MARK as H, DYN_MARK as D } from '../../src/core/guard/tokenize';
 
 describe('display: showCommand', () => {
   it('deixa texto comum intacto', () => {
@@ -51,5 +52,164 @@ describe('display: showCommand', () => {
 
   it('não trunca quando cabe exatamente', () => {
     assert.equal(showCommand('abcde', 5), 'abcde');
+  });
+});
+
+const argvs = (c: string) => simples(tokenize(c).script).map((s) => s.argv);
+const um = (c: string) => simples(tokenize(c).script)[0];
+
+describe('tokenize: aspas, escapes e concatenação', () => {
+  it('aspas simples e duplas', () => {
+    assert.deepEqual(argvs(`echo 'a b' "c d" e`), [['echo', 'a b', 'c d', 'e']]);
+  });
+  it("concatenação r''m vira rm", () => {
+    assert.deepEqual(argvs(`r''m -rf x`), [['rm', '-rf', 'x']]);
+    assert.deepEqual(argvs(`"r"m -r"f" x`), [['rm', '-rf', 'x']]);
+  });
+  it('escape: \\rm vira rm e espaço escapado une a palavra', () => {
+    assert.deepEqual(argvs('\\rm -rf x'), [['rm', '-rf', 'x']]);
+    assert.deepEqual(argvs('ls a\\ b'), [['ls', 'a b']]);
+  });
+  it("$'…' decodifica ANSI-C", () => {
+    assert.deepEqual(argvs("$'\\x72\\x6d' -rf /"), [['rm', '-rf', '/']]);
+    assert.deepEqual(argvs("echo $'a\\nb\\t\\101'"), [['echo', 'a\nb\tA']]);
+  });
+  it('escapes dentro de aspas duplas', () => {
+    assert.deepEqual(argvs('echo "a\\"b\\\\c\\$d\\x"'), [['echo', 'a"b\\c$d\\x']]);
+  });
+  it('continuação de linha', () => {
+    assert.deepEqual(argvs('rm \\\n -rf \\\n/tmp/x'), [['rm', '-rf', '/tmp/x']]);
+  });
+  it('# no começo da palavra é comentário; no meio, não', () => {
+    assert.deepEqual(argvs('ls # rm -rf /'), [['ls']]);
+    assert.deepEqual(argvs('echo a#b'), [['echo', 'a#b']]);
+  });
+});
+
+describe('tokenize: operadores e estrutura', () => {
+  it('&& || ; & | |& e quebra de linha', () => {
+    assert.deepEqual(argvs('a && b || c; d & e | f |& g\nh'), [['a'], ['b'], ['c'], ['d'], ['e'], ['f'], ['g'], ['h']]);
+    const ops = tokenize('a && b || c; d & e').script.map((p) => p.op);
+    assert.deepEqual(ops, ['&&', '||', ';', '&', '']);
+    assert.equal(tokenize('e | f |& g').script[0].cmds.length, 3);
+  });
+  it('subshell e grupo', () => {
+    const sc = tokenize('(cd / && rm x) ; { a; b; }').script;
+    assert.equal(sc[0].cmds[0].kind, 'subshell');
+    assert.equal(sc[1].cmds[0].kind, 'group');
+    assert.deepEqual(argvs('(cd / && rm x) ; { a; b; }'), [['cd', '/'], ['rm', 'x'], ['a'], ['b']]);
+  });
+  it('$(…) recursivo', () => {
+    assert.deepEqual(argvs('echo $(echo $(rm -rf /))').slice(0, 1), [['rm', '-rf', '/']]);
+  });
+  it('crases, inclusive aninhadas com escape', () => {
+    const r = argvs('echo `echo \\`id\\``');
+    assert.ok(r.some((a) => a[0] === 'id'), JSON.stringify(r));
+  });
+  it('${x:-$(cmd)} analisa o subcomando', () => {
+    assert.ok(argvs('echo ${x:-$(whoami)}').some((a) => a[0] === 'whoami'));
+  });
+  it('substituição de processo <(…)', () => {
+    const ss = simples(tokenize('bash <(curl -s x)').script);
+    assert.equal(ss[0].argv[0], 'curl');
+    assert.ok(ss[1].words[1].proc);
+  });
+  it('if/then/fi, for, while', () => {
+    assert.deepEqual(argvs('if true; then rm -rf a; else ls; fi'), [['true'], ['rm', '-rf', 'a'], ['ls']]);
+    assert.deepEqual(argvs('for f in a b; do echo "$f"; done').map((a) => a[0]), ['for', 'echo']);
+    // "done < lista" vira comando só com redirecionamento
+    assert.deepEqual(argvs('while read l; do rm "$l"; done < lista').map((a) => a[0]), ['read', 'rm', undefined]);
+  });
+  it('case: corpo vira comandos, padrões não', () => {
+    assert.deepEqual(argvs('case $x in a|b) rm -rf /;; *) echo ok;; esac'), [['case'], ['rm', '-rf', '/'], ['echo', 'ok']]);
+    assert.ok(argvs('echo $(case x in x) rm -rf /;; esac)').some((a) => a[0] === 'rm' && a[2] === '/'));
+  });
+  it('definição de função conta como executada', () => {
+    assert.deepEqual(argvs('f() { rm -rf /; }; f'), [['rm', '-rf', '/'], ['f']]);
+    assert.deepEqual(argvs('function g { rm -rf /; }'), [['rm', '-rf', '/']]);
+  });
+  it('$((…)) não gera comando; com subcomando dentro, falha fechado', () => {
+    assert.deepEqual(argvs('echo $((1+2))'), [['echo', D]]);
+    assert.ok(tokenize('echo $(( $(id) + 1 ))').error);
+  });
+  it('aninhamento absurdo não estoura a pilha', () => {
+    assert.ok(tokenize('$('.repeat(5000) + 'id' + ')'.repeat(5000)).error);
+    assert.ok(tokenize('('.repeat(5000) + 'id' + ')'.repeat(5000)).error);
+  });
+  it('aspas sem fechamento viram erro', () => {
+    assert.ok(tokenize('echo "abc').error);
+    assert.ok(tokenize("echo 'abc").error);
+    assert.ok(tokenize('echo `abc').error);
+  });
+});
+
+describe('tokenize: redirecionamentos e heredoc', () => {
+  it('operadores de redirecionamento com alvo', () => {
+    const s = um('cmd > a >> b < c 2> d &> e >| f 2>&1 &>> g');
+    assert.deepEqual(s.argv, ['cmd']);
+    assert.deepEqual(
+      s.redirs.map((r) => [r.fd, r.op, r.target.value]),
+      [[null, '>', 'a'], [null, '>>', 'b'], [null, '<', 'c'], [2, '>', 'd'], [null, '&>', 'e'], [null, '>|', 'f'], [2, '>&', '1'], [null, '&>>', 'g']],
+    );
+  });
+  it('redirecionamento colado na palavra', () => {
+    const s = um('echo x>/etc/passwd');
+    assert.deepEqual(s.argv, ['echo', 'x']);
+    assert.equal(s.redirs[0].target.value, '/etc/passwd');
+  });
+  it('heredoc vai para o comando', () => {
+    const s = um('psql <<EOF\nDROP TABLE x;\nEOF\necho fim');
+    assert.equal(s.heredoc, 'DROP TABLE x;');
+    assert.deepEqual(argvs('psql <<EOF\nDROP TABLE x;\nEOF\necho fim'), [['psql'], ['echo', 'fim']]);
+  });
+  it("heredoc <<- tira tabs e <<'EOF' não expande", () => {
+    assert.equal(um('cat <<-FIM\n\t\tlinha\n\tFIM').heredoc, 'linha');
+    assert.equal(um("cat <<'EOF'\n$(rm -rf /)\nEOF").subs.length, 0);
+  });
+  it('heredoc sem aspas roda $(…) do corpo', () => {
+    assert.ok(argvs('cat <<EOF\n$(rm -rf /)\nEOF').some((a) => a[0] === 'rm'));
+  });
+  it('dois heredocs na mesma linha', () => {
+    const ss = simples(tokenize('a <<X; b <<Y\n1\nX\n2\nY\nc').script);
+    assert.deepEqual([ss[0].heredoc, ss[1].heredoc, ss[2].argv[0]], ['1', '2', 'c']);
+  });
+  it('here-string', () => {
+    assert.equal(um('psql <<< "DROP TABLE x"').heredoc, 'DROP TABLE x');
+  });
+});
+
+describe('tokenize: atribuições, expansões e marcas', () => {
+  it('atribuições na frente', () => {
+    const s = um('A=1 B="x y" cmd arg');
+    assert.equal(s.assigns.length, 2);
+    assert.deepEqual(s.argv, ['cmd', 'arg']);
+    assert.deepEqual(um('A=1').argv, []);
+  });
+  it('array com subcomando', () => {
+    assert.ok(argvs('a=(1 $(id) 3)').some((a) => a[0] === 'id'));
+  });
+  it('~, $HOME e ${HOME} viram HOME_MARK; ~ entre aspas não', () => {
+    assert.deepEqual(um('rm ~ ~/x $HOME/y ${HOME} "$HOME"').argv, ['rm', H, H + '/x', H + '/y', H, H]);
+    assert.deepEqual(um("rm '~' a~").argv, ['rm', '~', 'a~']);
+  });
+  it('variável desconhecida marca dyn', () => {
+    const s = um('rm -rf $X/y');
+    assert.ok(s.words[2].dyn);
+    assert.equal(s.argv[2], D + '/y');
+    assert.ok(um('ls ~root').words[1].dyn);
+  });
+  it('glob e chaves sem aspas', () => {
+    const s = um('rm *.js "*.ts" {a,b} x{1..3} {}');
+    assert.deepEqual(
+      s.words.slice(1).map((w) => [w.glob, w.brace]),
+      [[true, false], [false, false], [false, true], [false, true], [false, false]],
+    );
+  });
+  it('não analisável: nome do comando dinâmico e eval com variável', () => {
+    const ss = simples(tokenize('$(echo rm) -rf /').script);
+    assert.ok(ss[ss.length - 1].unparsable);
+    assert.ok(um('$CMD x').unparsable);
+    assert.ok(um('eval "$x"').unparsable);
+    assert.equal(um('eval "ls -la"').unparsable, undefined);
   });
 });
