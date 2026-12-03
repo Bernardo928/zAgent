@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { showCommand } from '../../src/core/guard/display';
 import { tokenize, simples, HOME_MARK as H, DYN_MARK as D } from '../../src/core/guard/tokenize';
+import { unwrap } from '../../src/core/guard/unwrap';
 
 describe('display: showCommand', () => {
   it('deixa texto comum intacto', () => {
@@ -211,5 +212,97 @@ describe('tokenize: atribuições, expansões e marcas', () => {
     assert.ok(um('$CMD x').unparsable);
     assert.ok(um('eval "$x"').unparsable);
     assert.equal(um('eval "ls -la"').unparsable, undefined);
+  });
+});
+
+const uw = (c: string) => unwrap(um(c).words);
+const efetivo = (c: string) => uw(c).exec?.argv;
+const embutidos = (c: string) => uw(c).scripts.flatMap((e) => simples(e.script).map((s) => s.argv));
+
+describe('unwrap', () => {
+  it('sudo/doas/pkexec com flags marcam privilégio', () => {
+    const r = uw('sudo -u root -E rm -rf /');
+    assert.deepEqual(r.exec?.argv, ['rm', '-rf', '/']);
+    assert.ok(r.exec?.privileged && r.privileged);
+    assert.deepEqual(efetivo('doas -u x rm a'), ['rm', 'a']);
+    assert.deepEqual(efetivo('pkexec --user root rm a'), ['rm', 'a']);
+    assert.deepEqual(efetivo('sudo FOO=1 rm a'), ['rm', 'a']);
+  });
+  it('caminho e maiúsculas no nome são normalizados', () => {
+    assert.equal(uw('/usr/bin/sudo /bin/RM -rf x').exec?.name, 'rm');
+  });
+  it('env com -i, -u, VAR= e -C', () => {
+    assert.deepEqual(efetivo('env -i A=1 -u B rm x'), ['rm', 'x']);
+    assert.deepEqual(uw('env -C / rm -rf x').exec?.cwd.map((w) => w.value), ['/']);
+    assert.equal(uw('env').exec, undefined);
+  });
+  it('env -S vira roteiro', () => {
+    assert.deepEqual(embutidos("env -S 'rm -rf' /"), [['rm', '-rf', '/']]);
+  });
+  it('nohup/timeout/nice/ionice/stdbuf/setsid/time/exec/builtin encadeados', () => {
+    const r = uw('nohup timeout -s KILL 10 nice -n 5 ionice -c3 stdbuf -oL setsid -f time -p exec builtin rm x');
+    assert.deepEqual(r.exec?.argv, ['rm', 'x']);
+    assert.deepEqual(r.via, ['nohup', 'timeout', 'nice', 'ionice', 'stdbuf', 'setsid', 'time', 'exec', 'builtin']);
+  });
+  it('command -v só consulta; command rm roda', () => {
+    assert.equal(uw('command -v rm').exec, undefined);
+    assert.deepEqual(efetivo('command rm x'), ['rm', 'x']);
+  });
+  it('xargs: argumentos do stdin viram dinâmicos', () => {
+    const r = uw('xargs -0 -n1 rm -rf');
+    assert.deepEqual(r.exec?.argv, ['rm', '-rf', D]);
+    assert.ok(r.exec?.stdinArgs);
+    assert.deepEqual(efetivo('xargs -I {} mv {} /tmp'), ['mv', D, '/tmp']);
+    assert.deepEqual(efetivo('xargs'), ['echo', D]);
+    assert.deepEqual(efetivo('xargs sudo rm'), ['rm', D]);
+  });
+  it('find -exec e -execdir: {} vira caminho sob a raiz', () => {
+    const r = uw('find / -name x -exec rm -rf {} \\;');
+    assert.deepEqual(r.extra[0].argv, ['rm', '-rf', '/*']);
+    assert.ok(r.extra[0].words[2].glob);
+    assert.equal(r.exec?.name, 'find');
+    assert.deepEqual(uw('find -L . -exec rm {} +').extra[0].argv, ['rm', D]);
+    assert.deepEqual(uw('find src -execdir sh -c \'rm "$1"\' _ {} \\;').scripts.length, 1);
+  });
+  it('git -C e -c são extraídos', () => {
+    const r = uw('git -C /tmp -c core.hooksPath=x --no-pager push origin');
+    assert.deepEqual(r.exec?.argv, ['git', 'push', 'origin']);
+    assert.deepEqual(r.exec?.cwd.map((w) => w.value), ['/tmp']);
+    assert.deepEqual(r.exec?.gitConfig, ['core.hooksPath=x']);
+  });
+  it('busybox', () => {
+    assert.deepEqual(efetivo('busybox rm -rf /'), ['rm', '-rf', '/']);
+  });
+  it('sh/bash/zsh -c viram roteiro, com flags juntas e -o', () => {
+    assert.deepEqual(embutidos('bash -c "git push"'), [['git', 'push']]);
+    assert.deepEqual(embutidos("bash -xc 'rm -rf /' arg0"), [['rm', '-rf', '/']]);
+    assert.deepEqual(embutidos("bash -o pipefail -c 'ls'"), [['ls']]);
+    assert.deepEqual(embutidos("zsh -lc 'ls'"), [['ls']]);
+  });
+  it('shell lendo do stdin vs arquivo de script', () => {
+    assert.equal(uw('sh script.sh').exec?.shellStdin, false);
+    assert.equal(uw('bash').exec?.shellStdin, true);
+    assert.equal(uw('bash -s -- a').exec?.shellStdin, true);
+  });
+  it('eval: texto vira roteiro; com variável, não analisável', () => {
+    assert.deepEqual(embutidos('eval "rm -rf /"'), [['rm', '-rf', '/']]);
+    assert.ok(uw('eval $x').unparsable);
+  });
+  it('su -c', () => {
+    const r = uw("su -c 'rm -rf /' root");
+    assert.ok(r.privileged);
+    assert.deepEqual(simples(r.scripts[0].script)[0].argv, ['rm', '-rf', '/']);
+  });
+  it('watch roda o texto como roteiro', () => {
+    assert.deepEqual(embutidos("watch -n 5 'rm -rf /'"), [['rm', '-rf', '/']]);
+  });
+  it('variável dentro de sh -c continua dinâmica', () => {
+    const r = uw('bash -c "rm -rf $X"');
+    assert.ok(simples(r.scripts[0].script)[0].words[2].dyn);
+  });
+  it('embrulho em cadeia', () => {
+    const r = uw('sudo env FOO=1 xargs nice rm');
+    assert.deepEqual(r.exec?.argv, ['rm', D]);
+    assert.deepEqual(r.via, ['sudo', 'env', 'xargs', 'nice']);
   });
 });

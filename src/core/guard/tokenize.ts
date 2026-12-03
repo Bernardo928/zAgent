@@ -474,6 +474,8 @@ class Parser {
     }
     if (this.i === start) return null;
     w.raw = s.slice(start, this.i);
+    // texto re-analisado (sh -c "… $X …") traz DYN_MARK literal: continua dinâmico
+    if (w.value.includes(DYN_MARK)) w.dyn = true;
     return w;
   }
 
