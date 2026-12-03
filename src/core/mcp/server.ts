@@ -1,6 +1,6 @@
 // Servidor MCP local que o Claude principal usa para abrir e acompanhar agentes paralelos.
 // Escuta só em 127.0.0.1 e exige um token aleatório gerado a cada execução do app.
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -8,11 +8,38 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 import type { Orchestrator } from '../orchestrator/orchestrator';
 import type { AgentSnapshot } from '../types';
+import { tokenEquals } from '../util/secret';
+
+/** Maior corpo de requisição aceito (o resto recebe 413). */
+const MAX_BODY = 1024 * 1024;
 
 export interface McpHandle {
   url: string;
   token: string;
   close(): void;
+}
+
+export interface McpOptions {
+  /** Liga `POST /control/shutdown` (com o token principal): o agente principal saiu, feche o zAgent. */
+  onShutdown?: () => void;
+  /** Para onde vão os erros internos (a resposta 500 é genérica). Padrão: stderr. */
+  log?: (msg: string) => void;
+}
+
+/** Lê o corpo inteiro, até MAX_BODY. null = passou do limite. */
+function readBody(req: IncomingMessage): Promise<Buffer | null> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size <= MAX_BODY) return void chunks.push(c);
+      req.pause();
+      resolve(null);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
 }
 
 function report(a: AgentSnapshot, full: boolean): string {
@@ -272,26 +299,46 @@ function buildAgentServer(orch: Orchestrator, name: string): McpServer {
   return server;
 }
 
-export async function startMcpServer(orch: Orchestrator): Promise<McpHandle> {
+export async function startMcpServer(orch: Orchestrator, opts: McpOptions = {}): Promise<McpHandle> {
   const token = randomBytes(24).toString('hex');
-  const http: Server = createServer(async (req, res) => {
+  const log = opts.log ?? ((msg: string) => process.stderr.write(msg + '\n'));
+  let port = 0;
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // Contra DNS rebinding (exigido pela especificação do MCP): só aceita o próprio endereço local.
+    const local = [`127.0.0.1:${port}`, `localhost:${port}`];
+    const origin = req.headers.origin;
+    if (!local.includes(req.headers.host ?? '') || (origin !== undefined && !local.some((h) => origin === `http://${h}`))) {
+      res.writeHead(403).end('forbidden');
+      return;
+    }
+    const url = req.url ?? '';
+    const auth = String(req.headers.authorization ?? '');
     // /agent/<id>: endpoint de um agente paralelo, com o token só dele (não abre agentes, só o quadro).
-    const agentMatch = /^\/agent\/([a-z0-9]+)/.exec(req.url ?? '');
+    const agentMatch = /^\/agent\/([a-z0-9]+)/.exec(url);
     let agentName: string | null = null;
     if (agentMatch) {
-      const auth = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
-      const rt = orch.agentByToken(agentMatch[1], auth);
+      const rt = orch.agentByToken(agentMatch[1], auth.replace(/^Bearer /, ''));
       if (!rt) {
         res.writeHead(401).end('unauthorized');
         return;
       }
       agentName = rt.snap.name;
     } else {
-      if (req.headers.authorization !== `Bearer ${token}`) {
+      if (!tokenEquals(auth, `Bearer ${token}`)) {
         res.writeHead(401).end('unauthorized');
         return;
       }
-      if (!req.url?.startsWith('/mcp')) {
+      if (url === '/control/shutdown' && opts.onShutdown) {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { Allow: 'POST' }).end();
+          return;
+        }
+        res.writeHead(200).end('ok');
+        setImmediate(opts.onShutdown);
+        return;
+      }
+      if (!url.startsWith('/mcp')) {
         res.writeHead(404).end();
         return;
       }
@@ -301,12 +348,14 @@ export async function startMcpServer(orch: Orchestrator): Promise<McpHandle> {
       res.writeHead(405, { Allow: 'POST' }).end();
       return;
     }
-    let body = '';
-    req.setEncoding('utf8');
-    for await (const chunk of req) body += chunk;
+    const body = Number(req.headers['content-length']) > MAX_BODY ? null : await readBody(req);
+    if (!body) {
+      res.writeHead(413, { Connection: 'close' }).end('payload too large');
+      return;
+    }
     let parsed: unknown;
     try {
-      parsed = JSON.parse(body);
+      parsed = JSON.parse(body.toString('utf8'));
     } catch {
       res.writeHead(400).end('invalid json');
       return;
@@ -318,12 +367,17 @@ export async function startMcpServer(orch: Orchestrator): Promise<McpHandle> {
       transport.close();
       server.close();
     });
-    try {
-      await server.connect(transport);
-      await transport.handleRequest(req, res, parsed);
-    } catch (e) {
-      if (!res.headersSent) res.writeHead(500).end(String(e));
-    }
+    await server.connect(transport);
+    await transport.handleRequest(req, res, parsed);
+  }
+
+  const http: Server = createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      // O detalhe fica só no log local; quem chamou recebe uma mensagem genérica.
+      log(`zagent mcp: ${(e as Error)?.stack ?? String(e)}`);
+      if (!res.headersSent) res.writeHead(500).end('internal error');
+      else res.end();
+    });
   });
   // Chamadas como wait_agents podem durar minutos.
   http.requestTimeout = 0;
@@ -331,7 +385,7 @@ export async function startMcpServer(orch: Orchestrator): Promise<McpHandle> {
   http.timeout = 0;
 
   await new Promise<void>((r) => http.listen(Number(process.env.ZAGENT_MCP_PORT) || 0, '127.0.0.1', r));
-  const port = (http.address() as AddressInfo).port;
+  port = (http.address() as AddressInfo).port;
   orch.setMcpBase(`http://127.0.0.1:${port}/mcp`);
   return { url: `http://127.0.0.1:${port}/mcp`, token, close: () => http.close() };
 }
