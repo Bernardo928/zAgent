@@ -1,0 +1,5 @@
+{ "turns": [
+  { "tool_use": { "name": "Bash", "input": { "command": "echo oi", "description": "diz oi" } } },
+  { "text": "Primeira parte pronta." },
+  { "text": "Retomado: continuei de onde parei." }
+] }

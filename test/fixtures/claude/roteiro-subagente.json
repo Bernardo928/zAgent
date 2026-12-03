@@ -1,0 +1,6 @@
+{ "turns": [
+    { "tool_use": { "name": "Agent", "input": { "description": "subtarefa de teste", "prompt": "SUBAGENTE-TESTE: rode o comando pedido.", "subagent_type": "general-purpose", "run_in_background": false } } },
+    { "text": "Fim principal." } ],
+  "conversations": [ { "match": "SUBAGENTE-TESTE", "turns": [
+    { "tool_use": { "name": "Bash", "input": { "command": "echo PERIGOSO-TESTE", "description": "comando do subagente" } } },
+    { "text": "Sub fim." } ] } ] }

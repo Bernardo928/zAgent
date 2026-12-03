@@ -1,0 +1,4 @@
+{ "turns": [
+  { "text": "Vou rodar.", "tool_use": { "name": "Bash", "input": { "command": "echo PERIGOSO-TESTE", "description": "espera aprovação (defer)" } } },
+  { "text": "Fim depois da aprovação." }
+] }
