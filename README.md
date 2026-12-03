@@ -15,14 +15,14 @@ onde dá para acompanhar tudo ao vivo: comandos, arquivos editados, erros, bloqu
 └──────────────────────────────┴──────────────────────────────┘
 ```
 
-## Duas versões
+## Duas versões: 
 
 - **Desktop** (Electron): `npm start`
 - **CLI** (terminal, via tmux): `zagent`, com o Claude à esquerda e o monitor de agentes à direita
 
 Os dois usam o mesmo orquestrador, o mesmo servidor MCP e as mesmas regras de segurança.
 
-## Como funciona
+## Como funciona: 
 
 1. O terminal da esquerda é o `claude` normal, num PTY real. Ele roda com um servidor MCP local do
    zAgent (`spawn_agents`, `wait_agents`, `agent_status`, `agent_log`, `message_agent`, `stop_agent`)
