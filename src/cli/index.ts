@@ -1,6 +1,6 @@
 // zagent (CLI): Claude Code à esquerda, monitor de agentes à direita, no terminal (via tmux).
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { backend } from '../core/backends/registry';
@@ -8,6 +8,7 @@ import type { Launch } from '../core/backends/types';
 import { startMcpServer } from '../core/mcp/server';
 import { Orchestrator } from '../core/orchestrator/orchestrator';
 import { MAIN_PROMPT, mcpConfigJson } from '../core/orchestrator/prompts';
+import { secureDir, writeSecret } from '../core/util/secret';
 import type { Settings, WorkerAgent, WorkerPermission } from '../core/types';
 import { runIntro, runOutro, type MainAgent } from './intro';
 import { Monitor } from './monitor';
@@ -200,34 +201,30 @@ function mainLaunch(agent: MainAgent, s: SessionInfo, extra: string[]): Launch {
     runDir: RUN,
     tag: String(s.pid),
   });
-  for (const f of launch.files) {
-    writeFileSync(f.path, f.content, { mode: f.mode ?? 0o600 });
-    chmodSync(f.path, f.mode ?? 0o600);
-  }
+  for (const f of launch.files) writeSecret(f.path, f.content, f.mode);
   return launch;
 }
 
 // ------------------------------------------------------------------ zagent monitor
 async function runMonitor(p: Parsed): Promise<void> {
   if (!process.stdout.isTTY) die('O monitor precisa de um terminal interativo.');
-  mkdirSync(RUN, { recursive: true, mode: 0o700 });
+  secureDir(RUN);
   let monitor: Monitor | null = null;
   const orch = new Orchestrator(() => p.settings, (ev) => monitor?.onEvent(ev), RUN);
   const mcp = await startMcpServer(orch);
 
   const mcpConfig = join(RUN, `mcp-${process.pid}.json`);
-  writeFileSync(mcpConfig, mcpConfigJson(mcp.url, mcp.token), { mode: 0o600 });
-  chmodSync(mcpConfig, 0o600);
+  writeSecret(mcpConfig, mcpConfigJson(mcp.url, mcp.token));
   const info: SessionInfo = { pid: process.pid, workspace: p.settings.workspace, mcpConfig, startedAt: Date.now() };
   const sessionFile = join(RUN, `session-${process.pid}.json`);
-  writeFileSync(sessionFile, JSON.stringify(info), { mode: 0o600 });
-  if (p.readyFile) writeFileSync(p.readyFile, JSON.stringify(info), { mode: 0o600 });
+  writeSecret(sessionFile, JSON.stringify(info));
+  if (p.readyFile) writeSecret(p.readyFile, JSON.stringify(info));
 
   let exiting = false;
   const shutdown = (code = 0) => {
     if (exiting) return;
     exiting = true;
-    orch.stopAll();
+    orch.shutdown();
     monitor?.close();
     mcp.close();
     // Arquivos da sessão, inclusive os do agente principal (main-<pid>.*).
@@ -321,7 +318,7 @@ async function runAll(p: Parsed): Promise<void> {
     return runMonitor({ ...p, hint: true });
   }
 
-  mkdirSync(RUN, { recursive: true, mode: 0o700 });
+  secureDir(RUN);
   const session = `zagent-${process.pid}`;
   const ready = join(RUN, `ready-${process.pid}.json`);
   rmSync(ready, { force: true });

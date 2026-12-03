@@ -100,7 +100,8 @@ export const claude: AgentBackend = {
     return {
       bin: claudeBin(),
       args: ['--mcp-config', mcpFile, '--append-system-prompt-file', promptFile, '--allowedTools', MAIN_ALLOWED_TOOLS, ...ctx.extra],
-      env: {},
+      // wait_agents pode levar até 30 minutos.
+      env: { MCP_TOOL_TIMEOUT: process.env.MCP_TOOL_TIMEOUT || '1800000' },
       files: [
         { path: mcpFile, content: JSON.stringify(mcpServers(ctx.mcp)) },
         { path: promptFile, content: ctx.systemPrompt },

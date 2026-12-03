@@ -6,11 +6,11 @@
 // (src/core/backends); onde o processo roda fica no ExecutionTarget (src/core/exec).
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
 import { backend as registry } from '../backends/registry';
 import type { AgentBackend, AgentRef, ExecutionTarget, NEvent, Workspace, WorkerCtx } from '../backends/types';
 import { TerminalTarget } from '../exec/terminal';
 import type { AgentEvent, AgentSnapshot, BoardMessage, FeedItem, IntegrationResult, Settings, WorkerPermission } from '../types';
+import { secureDir, tokenEquals } from '../util/secret';
 import { short } from '../util/text';
 import { createWorktree, diffStat, git, mergeBranch } from './git';
 import { REVIEWER_PROMPT, WORKER_PROMPT } from './prompts';
@@ -103,7 +103,7 @@ export class Orchestrator {
   /** Valida o token do endpoint de um agente: /agent/<id>. */
   agentByToken(id: string, token: string): AgentRuntime | undefined {
     const rt = this.agents.get(id);
-    return rt && rt.token === token ? rt : undefined;
+    return rt && tokenEquals(rt.token, token) ? rt : undefined;
   }
 
   // ---------------------------------------------------------------- quadro de mensagens
@@ -265,6 +265,12 @@ export class Orchestrator {
       const rt = this.agents.get(id)!;
       if (!TERMINAL.has(rt.snap.status)) this.stop(id);
     }
+  }
+
+  /** Ao fechar o zAgent: para os agentes e apaga os arquivos com token deles. */
+  shutdown(): void {
+    this.stopAll();
+    for (const rt of this.agents.values()) this.target.dispose(this.ref(rt));
   }
 
   /** Tira o card da tela. Não apaga o worktree nem a branch: o trabalho fica salvo. */
@@ -455,7 +461,7 @@ export class Orchestrator {
     let proc: ChildProcess;
     try {
       backend = this.backendOf(rt.snap.backend);
-      mkdirSync(this.settingsDir, { recursive: true });
+      secureDir(this.settingsDir);
       const launch = backend.workerCommand({
         agent: ref,
         prompt: text,
@@ -555,6 +561,7 @@ export class Orchestrator {
       this.push(rt, status === 'stopped' ? 'system' : 'tool_error', text);
     }
     if (rt.proc && rt.snap.status !== 'running') this.target.stop(rt.proc, this.ref(rt));
+    this.target.dispose(this.ref(rt));
     if (status === 'done') await this.autoCommit(rt);
     await this.computeDiff(rt);
     rt.settled = true;

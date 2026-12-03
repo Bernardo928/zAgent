@@ -9,6 +9,7 @@ import { startMcpServer, type McpHandle } from '../core/mcp/server';
 import { Orchestrator } from '../core/orchestrator/orchestrator';
 import type { Settings } from '../core/types';
 import { MAIN_PROMPT, MAIN_ALLOWED_TOOLS, mcpConfigJson } from '../core/orchestrator/prompts';
+import { secureDir, writeSecret } from '../core/util/secret';
 
 let win: BrowserWindow | null = null;
 let term: pty.IPty | null = null;
@@ -49,11 +50,11 @@ function startMainClaude(cols = 100, rows = 30): void {
   term = null;
   if (!mcp) return;
   const runDir = join(app.getPath('userData'), 'run');
-  mkdirSync(runDir, { recursive: true });
+  secureDir(runDir);
   const mcpConfig = join(runDir, 'mcp.json');
-  writeFileSync(mcpConfig, mcpConfigJson(mcp.url, mcp.token));
+  writeSecret(mcpConfig, mcpConfigJson(mcp.url, mcp.token));
   const promptFile = join(runDir, 'main-prompt.txt');
-  writeFileSync(promptFile, MAIN_PROMPT);
+  writeSecret(promptFile, MAIN_PROMPT);
 
   const args = [
     '--mcp-config', mcpConfig,
@@ -180,7 +181,7 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
-  orch?.stopAll();
+  orch?.shutdown();
   term?.kill();
   mcp?.close();
 });

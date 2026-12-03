@@ -191,6 +191,8 @@ test('claude: agente principal e pergunta única', () => {
   ]);
   assert.deepEqual(m.files.map((f) => f.path), ['/run/main-42.mcp.json', '/run/main-42.prompt.md']);
   assert.equal(m.files[1].content, 'PRINCIPAL');
+  // wait_agents pode durar até 30 minutos: o Claude não pode desistir antes.
+  assert.equal(m.env.MCP_TOOL_TIMEOUT, process.env.MCP_TOOL_TIMEOUT || '1800000');
 
   const o = claude.oneshotCommand!({ prompt: 'APROVA?', cwd: '/p', model: 'haiku', jsonSchema: { type: 'object' } });
   assert.deepEqual(o.args, [
