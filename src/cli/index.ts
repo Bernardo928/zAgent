@@ -1,10 +1,10 @@
 // zagent (CLI): Claude Code à esquerda, monitor de agentes à direita, no terminal (via tmux).
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { backend } from '../core/backends/registry';
-import type { Launch } from '../core/backends/types';
+import type { Launch, McpEndpoint } from '../core/backends/types';
 import { startMcpServer } from '../core/mcp/server';
 import { Orchestrator } from '../core/orchestrator/orchestrator';
 import { MAIN_PROMPT, mcpConfigJson } from '../core/orchestrator/prompts';
@@ -190,12 +190,17 @@ function alive(pid: number): boolean {
 
 const AGENT_LABEL: Record<MainAgent, string> = { claude: 'Claude Code', opencode: 'OpenCode' };
 
+/** Servidor MCP do monitor da sessão: URL e cabeçalho com o token principal. */
+function sessionMcp(s: SessionInfo): McpEndpoint {
+  const { url, headers } = JSON.parse(readFileSync(s.mcpConfig, 'utf8')).mcpServers.zagent;
+  return { url, headers };
+}
+
 /** Comando do agente principal escolhido, ligado ao monitor da sessão. Grava os arquivos dele (MCP e instruções). */
 function mainLaunch(agent: MainAgent, s: SessionInfo, extra: string[]): Launch {
-  const mcp = JSON.parse(readFileSync(s.mcpConfig, 'utf8')).mcpServers.zagent;
   const launch = backend(agent).mainCommand!({
     cwd: s.workspace,
-    mcp: { url: mcp.url, headers: mcp.headers },
+    mcp: sessionMcp(s),
     systemPrompt: MAIN_PROMPT,
     extra,
     runDir: RUN,
@@ -211,7 +216,10 @@ async function runMonitor(p: Parsed): Promise<void> {
   secureDir(RUN);
   let monitor: Monitor | null = null;
   const orch = new Orchestrator(() => p.settings, (ev) => monitor?.onEvent(ev), RUN);
-  const mcp = await startMcpServer(orch);
+  // O detalhe dos erros do servidor MCP vai para um arquivo (o stderr é a tela do monitor).
+  const log = (msg: string) => appendFileSync(join(HOME, 'mcp-errors.log'), `${new Date().toISOString()} ${msg}\n`, { mode: 0o600 });
+  // `zagent claude` avisa por POST /control/shutdown (com o token principal) quando o agente principal sai.
+  const mcp = await startMcpServer(orch, { log, onShutdown: () => shutdown(0) });
 
   const mcpConfig = join(RUN, `mcp-${process.pid}.json`);
   writeSecret(mcpConfig, mcpConfigJson(mcp.url, mcp.token));
@@ -266,14 +274,14 @@ function runMain(p: Parsed, agent: MainAgent): void {
   if (s.workspace !== p.settings.workspace) {
     process.stderr.write(`Aviso: o monitor está na pasta ${s.workspace}. Os agentes vão trabalhar lá.\n`);
   }
+  const mcp = sessionMcp(s);
   const cmd = mainLaunch(agent, s, p.extra);
   const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(cmd.bin);
   const child = spawn(cmd.bin, cmd.args, { stdio: 'inherit', cwd: s.workspace, shell, env: { ...process.env, ...cmd.env, PWD: s.workspace } });
-  // /exit no agente principal fecha o zAgent: avisa o monitor para parar os agentes e sair.
+  // /exit no agente principal fecha o zAgent: avisa o monitor (com o token dele, não por PID) para parar os agentes e sair.
   child.on('exit', async (code) => {
-    try {
-      process.kill(s.pid, 'SIGTERM');
-    } catch { /* monitor já tinha saído */ }
+    await fetch(mcp.url.replace(/\/mcp$/, '/control/shutdown'), { method: 'POST', headers: mcp.headers, signal: AbortSignal.timeout(3000) })
+      .catch(() => { /* monitor já tinha saído */ });
     if (!p.noIntro) await runOutro();
     process.exit(code ?? 0);
   });
