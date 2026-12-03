@@ -1,4 +1,4 @@
-// Tipos compartilhados entre o processo principal (Electron) e a interface.
+// Tipos compartilhados pelo núcleo (orquestrador, MCP), pela CLI e pelo app desktop.
 
 /** waiting = esperando outros agentes terminarem (dependências). */
 export type AgentStatus = 'waiting' | 'queued' | 'running' | 'done' | 'failed' | 'stopped';

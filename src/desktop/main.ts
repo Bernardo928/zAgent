@@ -4,11 +4,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import * as pty from 'node-pty';
-import { claudeAvailable, claudeBin, ptyCommand } from './claudeBin';
-import { startMcpServer, type McpHandle } from './mcpServer';
-import { Orchestrator } from './orchestrator';
-import type { Settings } from '../shared/types';
-import { MAIN_PROMPT, MAIN_ALLOWED_TOOLS, mcpConfigJson } from '../shared/mainClaude';
+import { claudeAvailable, claudeBin, ptyCommand } from '../core/backends/resolveBin';
+import { startMcpServer, type McpHandle } from '../core/mcp/server';
+import { Orchestrator } from '../core/orchestrator/orchestrator';
+import type { Settings } from '../core/types';
+import { MAIN_PROMPT, MAIN_ALLOWED_TOOLS, mcpConfigJson } from '../core/orchestrator/prompts';
 
 let win: BrowserWindow | null = null;
 let term: pty.IPty | null = null;

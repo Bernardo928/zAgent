@@ -6,8 +6,8 @@ import type { AddressInfo } from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import type { Orchestrator } from './orchestrator';
-import type { AgentSnapshot } from '../shared/types';
+import type { Orchestrator } from '../orchestrator/orchestrator';
+import type { AgentSnapshot } from '../types';
 
 export interface McpHandle {
   url: string;

@@ -9,8 +9,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { execFileSync } from 'node:child_process';
-import { opencodeBin, spawnBin, spawnClaude } from './claudeBin';
-import type { AgentEvent, AgentSnapshot, BoardMessage, FeedItem, IntegrationResult, Settings, WorkerAgent } from '../shared/types';
+import { opencodeBin, spawnBin, spawnClaude } from '../backends/resolveBin';
+import type { AgentEvent, AgentSnapshot, BoardMessage, FeedItem, IntegrationResult, Settings, WorkerAgent } from '../types';
 
 const run = promisify(execFile);
 const FEED_LIMIT = 600;

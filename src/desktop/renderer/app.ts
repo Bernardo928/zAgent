@@ -1,8 +1,8 @@
 // Interface do zAgent: terminal do Claude principal + cards dos agentes.
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import type { ZagentApi } from '../main/preload';
-import type { AgentEvent, AgentSnapshot, FeedItem, Settings } from '../shared/types';
+import type { ZagentApi } from '../preload';
+import type { AgentEvent, AgentSnapshot, FeedItem, Settings } from '../../core/types';
 
 declare global {
   interface Window { zagent: ZagentApi }

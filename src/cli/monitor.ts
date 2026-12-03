@@ -1,7 +1,7 @@
 // Monitor de agentes no terminal: hospeda o orquestrador + servidor MCP e desenha um card por agente.
 import { emitKeypressEvents } from 'node:readline';
-import type { Orchestrator } from '../main/orchestrator';
-import type { AgentEvent, AgentSnapshot, FeedItem } from '../shared/types';
+import type { Orchestrator } from '../core/orchestrator/orchestrator';
+import type { AgentEvent, AgentSnapshot, FeedItem } from '../core/types';
 
 // ------------------------------------------------------------------ ANSI
 const ESC = '\x1b[';

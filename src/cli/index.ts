@@ -3,11 +3,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { binAvailable, claudeBin, opencodeBin } from '../main/claudeBin';
-import { startMcpServer } from '../main/mcpServer';
-import { Orchestrator } from '../main/orchestrator';
-import { MAIN_ALLOWED_TOOLS, MAIN_PROMPT, mcpConfigJson } from '../shared/mainClaude';
-import type { Settings, WorkerAgent, WorkerPermission } from '../shared/types';
+import { binAvailable, claudeBin, opencodeBin } from '../core/backends/resolveBin';
+import { startMcpServer } from '../core/mcp/server';
+import { Orchestrator } from '../core/orchestrator/orchestrator';
+import { MAIN_ALLOWED_TOOLS, MAIN_PROMPT, mcpConfigJson } from '../core/orchestrator/prompts';
+import type { Settings, WorkerAgent, WorkerPermission } from '../core/types';
 import { runIntro, runOutro, type MainAgent } from './intro';
 import { Monitor } from './monitor';
 

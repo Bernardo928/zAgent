@@ -125,13 +125,14 @@ No macOS e no Windows, rode sem o `xvfb-run`.
 ## Estrutura
 
 ```
-src/main/main.ts          janela, PTY do Claude principal, IPC
-src/main/orchestrator.ts  cria worktrees, roda os agentes, lê o stream-json
-src/main/mcpServer.ts     servidor MCP local (127.0.0.1 + token aleatório)
-src/main/claudeBin.ts     acha o executável do claude no Windows/macOS/Linux
-src/renderer/             interface (xterm.js + cards)
-src/cli/index.ts          CLI: comandos, sessão tmux, ligação monitor ↔ claude
-src/cli/monitor.ts        monitor de agentes no terminal (TUI)
-src/cli/intro.ts          abertura com o portal animado e escolha do agente principal
-src/shared/mainClaude.ts  instruções e config do Claude principal (desktop e CLI)
+src/core/types.ts                      tipos compartilhados (agentes, feed, configurações)
+src/core/orchestrator/orchestrator.ts  cria worktrees, roda os agentes, aplica os eventos de cada CLI
+src/core/orchestrator/prompts.ts       instruções do agente principal, dos paralelos e do revisor
+src/core/mcp/server.ts                 servidor MCP local (127.0.0.1 + token aleatório)
+src/core/backends/resolveBin.ts        acha o executável de cada CLI no Windows/macOS/Linux
+src/desktop/main.ts                    app desktop: janela, PTY do Claude principal, IPC
+src/desktop/renderer/                  interface do desktop (xterm.js + cards)
+src/cli/index.ts                       CLI: comandos, sessão tmux, ligação monitor ↔ agente principal
+src/cli/monitor.ts                     monitor de agentes no terminal (TUI)
+src/cli/intro.ts                       abertura com o portal animado e escolha do agente principal
 ```
