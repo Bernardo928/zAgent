@@ -169,7 +169,7 @@ export class MergeView implements View {
     const branch = clean(this.pv?.branch ?? this.agent.branch);
     const t = ttl(`Juntar ${nm}${target ? ` em ${target}` : ''}`);
     const back: KeyPair[] = [['esc', 'voltar']];
-    const err = (first: string, rest: string[] = []): Line[] => [...para(first, W, 'error', 1), ...rest.flatMap((r) => para(r, W, 'fg', 3))];
+    const err = (first: string, rest: string[] = []): Line[] => [...para(first.replace(/^✗ /, ''), W, 'error', 1, [seg('✗ ', 'error')]), ...rest.flatMap((r) => para(r, W, 'fg', 3))];
     switch (this.state) {
       case 'loading':
         return frame(app, W, H, t, [line([seg(' Preparando a prévia…', 'muted')])], back);

@@ -200,7 +200,10 @@ export class ApprovalsView implements View {
     } catch (e) {
       return app.flash(`✗ ${clean(App.why(e))}`);
     }
-    // A fila muda pelo evento do hub; tira já daqui para não responder duas vezes.
+    // A fila muda pelo evento do hub; tira já daqui para não responder duas vezes e passa ao próximo.
+    const q = app.queue;
+    const i = q.findIndex((x) => x.id === a.id);
+    this.sel = (q[i + 1] ?? q[i - 1])?.id ?? '';
     app.approvals = app.approvals.filter((x) => x.id !== a.id);
     this.full = false;
     if (!ok) return app.flash('Esse pedido já foi respondido em outra aba.');
