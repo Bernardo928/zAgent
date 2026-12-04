@@ -89,9 +89,9 @@ Configurações → Permissões dos agentes:
 
 | Modo | O que o agente pode fazer |
 |---|---|
-| Seguro | Ler e editar arquivos. Não roda comandos (nem testes). |
+| Seguro | Ler e editar arquivos. Não roda comandos (nem testes): o Bash fica desligado. |
 | **Padrão** | Editar e rodar comandos, menos os bloqueados: `git push`, `reset --hard`, `clean`, `rebase`, `rm -rf`, `sudo`, `DROP`/`TRUNCATE`, `prisma migrate reset`… |
-| Total | `--dangerously-skip-permissions`. Só use em projeto descartável. |
+| Total | `--dangerously-skip-permissions`. Só use em projeto descartável. No app desktop, liga só depois de uma confirmação. |
 
 Seja realista sobre esses limites:
 - O bloqueio de comandos compara padrões de texto. É uma rede de segurança, **não uma garantia**:
@@ -99,21 +99,36 @@ Seja realista sobre esses limites:
 - O worktree isola **arquivos**. Ele **não isola banco de dados, portas nem serviços externos**. Dois
   agentes rodando migrações no mesmo banco ainda se atropelam. Use bancos de teste.
 - O worktree é criado a partir do último commit. **Mudanças não commitadas na sua pasta não vão para os agentes.**
-- Se o projeto não for um repositório git (ou não tiver commits), os agentes rodam na mesma pasta, e o card mostra "sem isolamento".
+- Se o projeto não for um repositório git, os agentes rodam na mesma pasta, e o card mostra "sem isolamento".
+  Num repositório git sem nenhum commit, o agente **não começa** (não dá para criar o worktree): faça o primeiro commit.
+- Os agentes Claude rodam isolados das configurações do projeto: `--setting-sources user` e `--strict-mcp-config`
+  (um `.claude/settings.json` ou `.mcp.json` do repositório não muda as regras nem liga servidores MCP).
+- Parar um agente para também o que ele abriu (servidores, testes): cada agente roda num grupo de processos próprio.
+- O texto que os agentes escrevem passa por um filtro antes de ir para a tela (sem sequências de escape do terminal).
+- O servidor MCP local só aceita `127.0.0.1`/`localhost` na própria porta, com o token da sessão, corpo de até 1 MB.
 
 ## Testes
 
 ```bash
-npm run build
-xvfb-run node test/e2e.mjs    # usa um claude falso (scripts/fake-claude.mjs), não gasta tokens
-xvfb-run node test/real.mjs   # usa o Claude Code de verdade (gasta tokens)
-node test/cli-e2e.mjs         # CLI com claude falso (precisa de tmux)
-./test/cli-real.sh            # CLI com o Claude de verdade (gasta tokens)
-node test/opencode-e2e.mjs    # agentes no OpenCode com provedor falso; confere o isolamento
-node test/coord-e2e.mjs       # etapas, quadro, integração com conflito e revisor (claude falso)
+npm test                      # testes unitários (esbuild + node --test), sem rede e sem tokens
+npm run test:e2e              # compila e roda os e2e abaixo com um claude falso; sem tokens
 ```
 
-No macOS e no Windows, rode sem o `xvfb-run`.
+O `test:e2e` roda, nesta ordem, e mostra um resumo (passou, PULADO ou FALHOU):
+- `test/cli-e2e.mjs`: CLI no tmux (cards, estados, arquivos com token, saída pelo `zagent claude`);
+- `test/coord-e2e.mjs`: etapas, quadro, integração com conflito e revisor;
+- `test/opencode-e2e.mjs`: agentes no OpenCode com provedor falso; **pula** sem o `opencode` instalado;
+- `test/e2e.mjs`: app desktop. No Linux sem tela roda dentro do `xvfb-run`; **pula** sem Electron ou sem tela.
+
+Um teste que falta ferramenta (tmux, opencode, Electron, tela) sai com código 77 e aparece como PULADO.
+No Electron 45 o binário é baixado no primeiro uso; para baixar antes: `node node_modules/electron/install.js`.
+
+Com o Claude Code de verdade (gastam tokens, fora do `test:e2e`):
+
+```bash
+xvfb-run node test/real.mjs
+./test/cli-real.sh
+```
 
 ## Ainda não tem
 
@@ -129,7 +144,13 @@ src/core/types.ts                      tipos compartilhados (agentes, feed, conf
 src/core/orchestrator/orchestrator.ts  cria worktrees, roda os agentes, aplica os eventos de cada CLI
 src/core/orchestrator/prompts.ts       instruções do agente principal, dos paralelos e do revisor
 src/core/mcp/server.ts                 servidor MCP local (127.0.0.1 + token aleatório)
+src/core/orchestrator/git.ts           worktrees, merges, commit automático e diff
+src/core/backends/types.ts             contratos: AgentBackend (cada CLI) e ExecutionTarget (onde roda)
+src/core/backends/claude.ts            adaptador do Claude Code (comandos e leitura do stream-json)
+src/core/backends/opencode.ts          adaptador do OpenCode
 src/core/backends/resolveBin.ts        acha o executável de cada CLI no Windows/macOS/Linux
+src/core/exec/terminal.ts              roda cada agente como processo local, no próprio worktree
+src/core/util/                         arquivos com token, filtro de texto e largura no terminal
 src/desktop/main.ts                    app desktop: janela, PTY do Claude principal, IPC
 src/desktop/renderer/                  interface do desktop (xterm.js + cards)
 src/cli/index.ts                       CLI: comandos, sessão tmux, ligação monitor ↔ agente principal
