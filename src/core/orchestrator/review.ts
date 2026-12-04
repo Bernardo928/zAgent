@@ -2,7 +2,7 @@
 // Sempre execFile com lista de argumentos (nunca shell) e nunca push.
 import { existsSync, realpathSync } from 'node:fs';
 import { join, relative, isAbsolute } from 'node:path';
-import type { CleanItem, CleanPlan, CleanResult, DiffResult, MergePreview, MergeResult } from '../hub/api';
+import type { CleanItem, CleanPlan, CleanResult, DiffResult, FileStat, MergePreview, MergeResult } from '../hub/api';
 import { cleanForTerminal } from '../util/text';
 import { git, gitIdentity } from './git';
 
@@ -14,14 +14,38 @@ export function isZagentBranch(b: string | undefined): b is string {
   return !!b && b.startsWith(PREFIX) && !/\.\.|[\s~^:?*[\\]|@\{/.test(b);
 }
 
+/** +/- por arquivo do intervalo (`git diff --numstat`). Binário vira -1/-1. */
+async function numstat(root: string, range: string): Promise<FileStat[]> {
+  const out = await git(['diff', '--no-ext-diff', '--no-textconv', '--numstat', range, '--'], root);
+  return out ? out.split('\n').map((l) => {
+    const [a, d, ...p] = l.split('\t');
+    return { path: cleanForTerminal(p.join('\t')), add: a === '-' ? -1 : Number(a), del: d === '-' ? -1 : Number(d) };
+  }) : [];
+}
+
+/** Mudanças sem commit numa pasta (linhas do `git status --porcelain`, filtradas). */
+export async function uncommitted(cwd: string | undefined): Promise<string[]> {
+  if (!cwd || !existsSync(cwd)) return [];
+  const out = await git(['status', '--porcelain'], cwd).catch(() => '');
+  return out ? out.split('\n').filter(Boolean).map(cleanForTerminal) : [];
+}
+
 /** Diff `base...branch` (o que a branch mudou desde que saiu da base), filtrado e cortado. */
-export async function agentDiff(root: string, base: string, branch: string, limit = DIFF_LIMIT): Promise<DiffResult> {
+export async function agentDiff(root: string, base: string, branch: string, limit = DIFF_LIMIT, worktree?: string): Promise<DiffResult> {
   if (!isZagentBranch(branch)) throw new Error(`Branch inválida: ${branch}`);
   if (!/^[0-9a-f]{7,64}$/i.test(base)) throw new Error('Base do diff inválida.');
   const out = await git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', `${base}...${branch}`, '--'], root);
   const all = out ? out.split('\n') : [];
   const truncated = all.length > limit;
-  return { text: cleanForTerminal(all.slice(0, limit).join('\n')), lines: all.length, truncated, base, branch };
+  return {
+    text: cleanForTerminal(all.slice(0, limit).join('\n')),
+    lines: all.length,
+    truncated,
+    base,
+    branch,
+    files: await numstat(root, `${base}...${branch}`),
+    uncommitted: await uncommitted(worktree),
+  };
 }
 
 /** Branch atual do projeto; null = HEAD solto. */
@@ -42,7 +66,7 @@ export async function mergeBlocker(root: string): Promise<string | undefined> {
   return undefined;
 }
 
-export async function mergePreview(root: string, branch: string): Promise<MergePreview> {
+export async function mergePreview(root: string, branch: string, worktree?: string): Promise<MergePreview> {
   if (!isZagentBranch(branch)) throw new Error(`Branch inválida: ${branch}`);
   const target = (await currentBranch(root)) ?? 'HEAD';
   const log = await git(['log', '--no-color', '--format=%h%x09%s', `HEAD..${branch}`, '--'], root);
@@ -51,7 +75,9 @@ export async function mergePreview(root: string, branch: string): Promise<MergeP
     return { hash, subject: cleanForTerminal(rest.join('\t')) };
   }) : [];
   const files = (await git(['diff', '--no-ext-diff', '--name-only', `HEAD...${branch}`, '--'], root)).split('\n').filter(Boolean).map(cleanForTerminal);
-  return { target, branch, commits, files, blocked: await mergeBlocker(root) };
+  const stats = await numstat(root, `HEAD...${branch}`);
+  const fileStats = files.map((f) => stats.find((s) => s.path === f) ?? { path: f, add: 0, del: 0 });
+  return { target, branch, commits, files, fileStats, uncommitted: await uncommitted(worktree), blocked: await mergeBlocker(root) };
 }
 
 /** Merge da branch na branch atual do projeto. Conflito: desfaz (merge --abort) e lista os arquivos. */
@@ -131,11 +157,14 @@ export async function cleanPlan(root: string, owners: Map<string, { agentId: str
   for (const branch of refs) {
     const wt = wts.get(branch);
     const owner = owners.get(branch);
+    const pending = await uncommitted(wt);
     items.push({
       branch,
       worktree: wt,
       merged: await isMerged(root, branch),
-      dirty: wt ? !!(await git(['status', '--porcelain'], wt).catch(() => '')) : false,
+      dirty: pending.length > 0,
+      commits: Number(await git(['rev-list', '--count', `HEAD..${branch}`], root).catch(() => '0')) || 0,
+      uncommittedFiles: pending.length,
       active: owner?.active ?? false,
       agentId: owner?.agentId,
     });
@@ -144,10 +173,11 @@ export async function cleanPlan(root: string, owners: Map<string, { agentId: str
 }
 
 /** Aplica o plano: juntadas e limpas; com `force`, também não juntadas e com mudanças. Nunca agente ativo. */
-export async function cleanApply(root: string, plan: CleanPlan, opts: { force?: boolean } = {}): Promise<CleanResult> {
+export async function cleanApply(root: string, plan: CleanPlan, opts: { force?: boolean; ids?: string[] } = {}): Promise<CleanResult> {
   const removed: string[] = [];
   const kept: CleanResult['kept'] = [];
   for (const it of plan.items) {
+    if (opts.ids && !opts.ids.includes(it.branch)) continue;
     let reason = '';
     if (it.active) reason = 'agente ativo';
     else if (!it.merged && !opts.force) reason = 'não juntada (use --force)';

@@ -32,10 +32,22 @@ export interface ApprovalView {
 /** A fonte de aprovações que o hub consome. */
 export interface ApprovalSource {
   pending(): ApprovalView[];
-  /** false = id não existe mais (já respondido ou expirou). */
-  answer(id: string, allow: boolean): boolean;
-  /** Avisa quando a fila muda. Devolve a função que cancela o aviso. */
+  /** false = id não existe mais (já respondido ou expirou). `reason` vai na recusa ao agente. */
+  answer(id: string, allow: boolean, reason?: string): boolean;
+  /** Comandos que o revisor está analisando agora (antes de irem, ou não, para a fila). */
+  reviewing?(): ReviewingView[];
+  /** Avisa quando a fila (ou o revisor) muda. Devolve a função que cancela o aviso. */
   onChange(cb: () => void): () => void;
+}
+
+/** Um comando nas mãos do revisor. */
+export interface ReviewingView {
+  id: string;
+  projectId: string;
+  agentId: string;
+  agentName: string;
+  shown: string;
+  startedAt: number;
 }
 
 /** Uma linha do guard.jsonl. */

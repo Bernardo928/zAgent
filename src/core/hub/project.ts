@@ -92,13 +92,14 @@ export class Project {
   }
 
   diff(agentId: string): Promise<DiffResult> {
-    const { branch, baseRef } = this.branchOf(agentId);
+    const { snap, branch, baseRef } = this.branchOf(agentId);
     if (!baseRef) throw new Error('Base do diff desconhecida.');
-    return agentDiff(this.root, baseRef, branch);
+    return agentDiff(this.root, baseRef, branch, undefined, snap.cwd);
   }
 
   mergePreview(agentId: string): Promise<MergePreview> {
-    return mergePreview(this.root, this.branchOf(agentId).branch);
+    const { snap, branch } = this.branchOf(agentId);
+    return mergePreview(this.root, branch, snap.cwd);
   }
 
   merge(agentId: string): Promise<MergeResult> {
@@ -127,8 +128,8 @@ export class Project {
   }
 
   /** Limpa e tira os cards (já terminados) cujas branches sumiram. Devolve também os ids tirados. */
-  async clean(force?: boolean): Promise<CleanResult & { forgotten: string[] }> {
-    const r = await cleanApply(this.root, await this.cleanPlan(), { force });
+  async clean(force?: boolean, ids?: string[]): Promise<CleanResult & { forgotten: string[] }> {
+    const r = await cleanApply(this.root, await this.cleanPlan(), { force, ids });
     const forgotten: string[] = [];
     for (const a of this.orch.list()) {
       if (a.branch && r.removed.includes(a.branch) && !isActive(a.status)) {

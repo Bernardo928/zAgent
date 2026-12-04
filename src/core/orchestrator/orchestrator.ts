@@ -139,7 +139,7 @@ export class Orchestrator {
       if (this.agents.has(r.snap.id)) continue;
       const feed = (r.feed ?? []).slice(-FEED_LIMIT);
       const rt: AgentRuntime = {
-        snap: { ...r.snap },
+        snap: { ...r.snap, baseRef: r.snap.baseRef ?? r.baseRef?.slice(0, 7) },
         feed,
         seq: feed.length ? feed[feed.length - 1].seq : 0,
         pending: [],
@@ -361,6 +361,7 @@ export class Orchestrator {
       rt.snap.branch = req.existing.branch;
       rt.snap.isolated = true;
       rt.baseRef = req.existing.baseRef;
+      rt.snap.baseRef = req.existing.baseRef.slice(0, 7);
     } else if (req.isolate ?? cfg.isolate) {
       let ws: Workspace | null;
       try {
@@ -592,6 +593,7 @@ export class Orchestrator {
     rt.snap.branch = ws.branch;
     rt.snap.isolated = ws.isolated;
     rt.baseRef = ws.baseRef;
+    rt.snap.baseRef = ws.baseRef?.slice(0, 7);
     if (ws.branch) this.push(rt, 'system', `Worktree isolado: branch ${ws.branch}`);
   }
 
@@ -683,9 +685,12 @@ export class Orchestrator {
       errTail = (errTail + chunk).slice(-2000);
     });
     proc.on('error', (e) => this.finish(rt, 'failed', `Erro ao executar o ${backend.id}: ${e.message}`));
+    rt.snap.exitCode = undefined;
     proc.on('close', (code) => {
       if (buf.trim()) apply(parser.line(buf.trim()));
       rt.proc = undefined;
+      rt.snap.exitCode = code;
+      this.scheduleFlush(rt);
       // Parado por você: o "final" da CLI (se vier) não conta.
       if (rt.snap.status === 'stopped') return this.finish(rt, 'stopped', 'Parado por você.');
       if (rt.snap.status === 'interrupted') return this.finish(rt, 'interrupted', 'Interrompido: o projeto foi fechado.');
@@ -743,7 +748,15 @@ export class Orchestrator {
       rt.snap.activity = status === 'stopped' ? 'Parado' : status === 'skipped' ? 'Pulado' : status === 'interrupted' ? 'Interrompido; r retoma' : 'Falhou';
       this.push(rt, status === 'failed' ? 'tool_error' : 'system', text);
     }
-    if (rt.proc && rt.snap.status !== 'running') this.target.stop(rt.proc, this.ref(rt));
+    if (rt.proc && rt.snap.status !== 'running') {
+      const proc = rt.proc;
+      // Terminou pelo "final" da CLI: ela costuma sair sozinha (e o código de saída vale); se não sair, para.
+      if (status === 'done' || status === 'failed') {
+        setTimeout(() => {
+          if (rt.proc === proc) this.target.stop(proc, this.ref(rt));
+        }, 2000).unref();
+      } else this.target.stop(proc, this.ref(rt));
+    }
     this.target.dispose(this.ref(rt));
     if (status === 'done') await this.autoCommit(rt);
     await this.computeDiff(rt);

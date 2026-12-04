@@ -416,14 +416,7 @@ function tuiOptions(api: HubApi, p: Parsed, layout: 'wide' | 'narrow'): RunOptio
     layout,
     onSwitchProject: (id) => selectProjectWindow(id),
     integrate: async (pid) => void (await api.integrate(pid, { verify: true })),
-    agentInfo: async () => {
-      const out: Partial<Record<MainAgent, { version?: string; installed: boolean }>> = {};
-      for (const id of ['claude', 'opencode'] as const) {
-        const r = backend(id).resolve();
-        out[id] = { installed: !!r, version: r?.version };
-      }
-      return out;
-    },
+    agentInfo: () => api.agentsInfo(),
     sessionFlags: {
       maxConcurrent: p.overrides.maxConcurrent !== undefined ? String(p.overrides.maxConcurrent) : undefined,
       policy: p.overrides.permission,

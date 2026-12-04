@@ -8,7 +8,7 @@ import { classify } from './classify';
 import { showCommand } from './display';
 import { decide } from './policy';
 import type { Reviewer } from './reviewer';
-import type { ApprovalSource, ApprovalView, AuditEntry, Level, Policy, ReviewResult } from './types';
+import type { ApprovalSource, ApprovalView, AuditEntry, Level, Policy, ReviewingView, ReviewResult } from './types';
 
 const PESO: Record<Level, number> = { safe: 0, dangerous: 1, catastrophic: 2 };
 
@@ -50,7 +50,7 @@ export interface GuardServiceOptions {
 
 interface Pending {
   view: ApprovalView;
-  resolve: (allow: boolean, by: 'usuario' | 'prazo') => void;
+  resolve: (allow: boolean, by: 'usuario' | 'prazo', reason?: string) => void;
 }
 
 /** Escritor de auditoria em JSONL (uma decisão por linha, arquivo 0600). */
@@ -64,6 +64,7 @@ export function auditFile(path: string): (e: AuditEntry) => void {
 export class GuardService implements ApprovalSource {
   private queue = new Map<string, Pending>();
   private listeners = new Set<() => void>();
+  private inReview = new Map<string, ReviewingView>();
 
   constructor(private o: GuardServiceOptions) {}
 
@@ -92,7 +93,15 @@ export class GuardService implements ApprovalSource {
     let review: ReviewResult | undefined;
     if (action === 'review' && this.o.reviewer) {
       const level = v.level as 'dangerous';
-      review = await this.o.reviewer.review({ agentId: c.agentId, command: c.command, cwd: c.cwd, isolated: c.isolated, level, reasons: v.reasons });
+      const rid = randomBytes(8).toString('hex');
+      this.inReview.set(rid, { id: rid, projectId: c.projectId, agentId: c.agentId, agentName: c.agentName, shown, startedAt: Date.now() });
+      this.emit();
+      try {
+        review = await this.o.reviewer.review({ agentId: c.agentId, command: c.command, cwd: c.cwd, isolated: c.isolated, level, reasons: v.reasons });
+      } finally {
+        this.inReview.delete(rid);
+        this.emit();
+      }
       if (review.verdict === 'APROVA') return done(true, 'revisor');
       if (review.verdict === 'RECUSA') return done(false, 'revisor', `zAgent: o revisor recusou o comando: ${review.motivo}`);
     }
@@ -111,27 +120,32 @@ export class GuardService implements ApprovalSource {
       createdAt: now,
       expiresAt: now + sec * 1000,
     };
-    const [allow, by] = await new Promise<[boolean, 'usuario' | 'prazo']>((resolve) => {
+    const [allow, by, why] = await new Promise<[boolean, 'usuario' | 'prazo', string | undefined]>((resolve) => {
       const timer = setTimeout(() => this.settle(view.id, false, 'prazo'), sec * 1000);
       this.queue.set(view.id, {
         view,
-        resolve: (a, b) => {
+        resolve: (a, b, r) => {
           clearTimeout(timer);
-          resolve([a, b]);
+          resolve([a, b, r]);
         },
       });
       this.emit();
     });
     if (allow) return done(true, by);
-    return done(false, by, by === 'prazo' ? `zAgent: ninguém aprovou o comando em ${sec} s; recusado.` : 'zAgent: o usuário recusou o comando.');
+    const motivo = why?.trim() ? `: ${why.trim().slice(0, 500)}` : '.';
+    return done(false, by, by === 'prazo' ? `zAgent: ninguém aprovou o comando em ${sec} s; recusado.` : `zAgent: o usuário recusou o comando${motivo}`);
   }
 
   pending(): ApprovalView[] {
     return [...this.queue.values()].map((p) => p.view);
   }
 
-  answer(id: string, allow: boolean): boolean {
-    return this.settle(id, allow, 'usuario');
+  answer(id: string, allow: boolean, reason?: string): boolean {
+    return this.settle(id, allow, 'usuario', reason);
+  }
+
+  reviewing(): ReviewingView[] {
+    return [...this.inReview.values()];
   }
 
   onChange(cb: () => void): () => void {
@@ -139,11 +153,11 @@ export class GuardService implements ApprovalSource {
     return () => this.listeners.delete(cb);
   }
 
-  private settle(id: string, allow: boolean, by: 'usuario' | 'prazo'): boolean {
+  private settle(id: string, allow: boolean, by: 'usuario' | 'prazo', reason?: string): boolean {
     const p = this.queue.get(id);
     if (!p) return false;
     this.queue.delete(id);
-    p.resolve(allow, by);
+    p.resolve(allow, by, reason);
     this.emit();
     return true;
   }

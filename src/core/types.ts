@@ -57,6 +57,10 @@ export interface AgentSnapshot {
   after?: string[];
   /** Papel especial: revisor da integração. */
   role?: 'reviewer';
+  /** Commit de onde a branch saiu (hash curto), para mostrar. */
+  baseRef?: string;
+  /** Código de saída do processo da última execução (null = morto por sinal). */
+  exitCode?: number | null;
   /** Card escondido (arquivado). O worktree e a branch continuam até a limpeza. */
   archived?: boolean;
 }

@@ -1,6 +1,6 @@
 // Hub falso para testes e capturas da TUI: dados em memória parecidos com os desenhos do design,
 // registro das chamadas e `emit` para simular eventos. Nunca chama agente nem git de verdade.
-import type { ApprovalView, CleanPlan, HubApi, HubEvent, MergePreview, MergeResult, ProjectView } from '../../core/hub/api';
+import type { ApprovalView, CleanPlan, HubApi, HubEvent, MergePreview, MergeResult, ProjectView, ReviewingView } from '../../core/hub/api';
 import { DEFAULT_SETTINGS, type ZSettings } from '../../core/settings/schema';
 import type { AgentSnapshot, AgentStatus, BoardMessage, FeedItem } from '../../core/types';
 
@@ -92,15 +92,15 @@ export class FakeHub implements HubApi {
   settings: ZSettings = structuredClone(DEFAULT_SETTINGS);
   /** Resposta do próximo merge. */
   mergeResult: MergeResult = { ok: true, target: 'main', branch: 'zagent/front', commit: '5d2e9a0abc' };
-  preview: MergePreview = { target: 'main', branch: 'zagent/front', commits: [{ hash: '7f3a2b1aa', subject: 'Cria a rota POST /pagamentos' }, { hash: 'a91c0dexx', subject: 'Valida o corpo com zod' }], files: ['src/api/routes.ts', 'src/api/schema.ts'] };
+  preview: MergePreview = { target: 'main', branch: 'zagent/front', commits: [{ hash: '7f3a2b1aa', subject: 'Cria a rota POST /pagamentos' }, { hash: 'a91c0dexx', subject: 'Valida o corpo com zod' }], files: ['src/api/routes.ts', 'src/api/schema.ts'], fileStats: [{ path: 'src/api/routes.ts', add: 30, del: 2 }, { path: 'src/api/schema.ts', add: 12, del: 5 }], uncommitted: [] };
   plan: CleanPlan = {
     target: 'main',
     items: [
-      { branch: 'zagent/front', worktree: '/home/ana/dev/zagent/.zagent/worktrees/front', merged: true, dirty: false, active: false, agentId: 'id-front' },
-      { branch: 'zagent/velho', merged: true, dirty: false, active: false },
-      { branch: 'zagent/docs', worktree: '/home/ana/dev/zagent/.zagent/worktrees/docs', merged: false, dirty: false, active: false, agentId: 'id-docs' },
-      { branch: 'zagent/cache', worktree: '/home/ana/dev/zagent/.zagent/worktrees/cache', merged: false, dirty: true, active: false, agentId: 'id-cache' },
-      { branch: 'zagent/api', worktree: '/home/ana/dev/zagent/.zagent/worktrees/api', merged: false, dirty: false, active: true, agentId: 'id-api' },
+      { branch: 'zagent/front', worktree: '/home/ana/dev/zagent/.zagent/worktrees/front', merged: true, dirty: false, active: false, agentId: 'id-front', commits: 0, uncommittedFiles: 0 },
+      { branch: 'zagent/velho', merged: true, dirty: false, active: false, commits: 0, uncommittedFiles: 0 },
+      { branch: 'zagent/docs', worktree: '/home/ana/dev/zagent/.zagent/worktrees/docs', merged: false, dirty: false, active: false, agentId: 'id-docs', commits: 2, uncommittedFiles: 0 },
+      { branch: 'zagent/cache', worktree: '/home/ana/dev/zagent/.zagent/worktrees/cache', merged: false, dirty: true, active: false, agentId: 'id-cache', commits: 1, uncommittedFiles: 3 },
+      { branch: 'zagent/api', worktree: '/home/ana/dev/zagent/.zagent/worktrees/api', merged: false, dirty: false, active: true, agentId: 'id-api', commits: 4, uncommittedFiles: 0 },
     ],
   };
   /** Faz a próxima chamada a `fn` falhar com este erro. */
@@ -141,20 +141,27 @@ export class FakeHub implements HubApi {
   integrate(pid: string, opts?: { verify?: boolean; instructions?: string }) {
     return this.rec('integrate', [pid, opts], { branch: 'zagent/integracao', path: '', merged: [], conflicts: [], skipped: [] });
   }
-  diff(pid: string, id: string) { return this.rec('diff', [pid, id], { text: SAMPLE_DIFF, lines: 20, truncated: false, base: 'main', branch: this.find(pid, id).branch ?? '' }); }
+  diff(pid: string, id: string) { return this.rec('diff', [pid, id], { text: SAMPLE_DIFF, lines: 20, truncated: false, base: 'main', branch: this.find(pid, id).branch ?? '', files: [], uncommitted: [] }); }
   mergePreview(pid: string, id: string) { return this.rec('mergePreview', [pid, id], structuredClone(this.preview)); }
   merge(pid: string, id: string) { return this.rec('merge', [pid, id], this.mergeResult); }
   remove(pid: string, id: string, opts?: { force?: boolean }) { return this.rec('remove', [pid, id, opts], undefined); }
   cleanPlan(pid: string) { return this.rec('cleanPlan', [pid], structuredClone(this.plan)); }
-  clean(pid: string, opts?: { force?: boolean }) {
-    const removed = this.plan.items.filter((i) => !i.active && (opts?.force || (i.merged && !i.dirty))).map((i) => i.branch);
+  clean(pid: string, opts?: { force?: boolean; ids?: string[] }) {
+    const removed = this.plan.items.filter((i) => (!opts?.ids || opts.ids.includes(i.branch)) && !i.active && (opts?.force || (i.merged && !i.dirty))).map((i) => i.branch);
     return this.rec('clean', [pid, opts], { removed, kept: [] });
   }
   approvals() { return this.rec('approvals', [], structuredClone(this.pending)); }
-  answerApproval(id: string, allow: boolean) {
+  answerApproval(id: string, allow: boolean, reason?: string) {
     const had = this.pending.some((a) => a.id === id);
     this.pending = this.pending.filter((a) => a.id !== id);
-    return this.rec('answerApproval', [id, allow], had);
+    return this.rec('answerApproval', reason === undefined ? [id, allow] : [id, allow, reason], had);
+  }
+  reviewing() { return this.rec('reviewing', [], [] as ReviewingView[]); }
+  agentsInfo() {
+    return this.rec('agentsInfo', [], {
+      claude: { installed: true, version: '2.1.0', label: 'Claude Code' },
+      opencode: { installed: false, label: 'OpenCode' },
+    });
   }
   openProject(path: string) {
     const p: ProjectView = { id: 'p' + (this.projectsList.length + 1), name: path.split('/').pop() ?? path, path, readOnly: false, agents: 0, active: 0, approvals: 0 };

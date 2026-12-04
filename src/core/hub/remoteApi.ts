@@ -3,7 +3,7 @@ import { connect, type Socket } from 'node:net';
 import type { McpEndpoint } from '../backends/types';
 import type { AgentId, ZSettings } from '../settings/schema';
 import type { AgentSnapshot, BoardMessage, FeedItem, IntegrationResult } from '../types';
-import type { ApprovalView, CleanPlan, CleanResult, DiffResult, HubApi, HubEvent, MergePreview, MergeResult, ProjectView } from './api';
+import type { AgentInfo, ApprovalView, CleanPlan, CleanResult, DiffResult, HubApi, HubEvent, MergePreview, MergeResult, ProjectView, ReviewingView } from './api';
 import { MAX_LINE, type Method } from './control';
 
 export class RemoteHubApi implements HubApi {
@@ -101,9 +101,11 @@ export class RemoteHubApi implements HubApi {
   merge = (p: string, a: string) => this.call<MergeResult>('merge', p, a);
   remove = (p: string, a: string, o?: { force?: boolean }) => this.call<void>('remove', ...(o ? [p, a, o] : [p, a]));
   cleanPlan = (p: string) => this.call<CleanPlan>('cleanPlan', p);
-  clean = (p: string, o?: { force?: boolean }) => this.call<CleanResult>('clean', ...(o ? [p, o] : [p]));
+  clean = (p: string, o?: { force?: boolean; ids?: string[] }) => this.call<CleanResult>('clean', ...(o ? [p, o] : [p]));
   approvals = () => this.call<ApprovalView[]>('approvals');
-  answerApproval = (id: string, allow: boolean) => this.call<boolean>('answerApproval', id, allow);
+  answerApproval = (id: string, allow: boolean, reason?: string) => this.call<boolean>('answerApproval', ...(reason === undefined ? [id, allow] : [id, allow, reason]));
+  reviewing = () => this.call<ReviewingView[]>('reviewing');
+  agentsInfo = () => this.call<Record<AgentId, AgentInfo>>('agentsInfo');
   openProject = (path: string) => this.call<ProjectView>('openProject', path);
   closeProject = (p: string) => this.call<void>('closeProject', p);
   getSettings = () => this.call<{ settings: ZSettings; warnings: string[] }>('getSettings');

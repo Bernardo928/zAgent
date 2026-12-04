@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import type { AgentBackend, AgentRef, ExecutionTarget, GuardHook, McpEndpoint, Workspace } from '../backends/types';
 import { startMcpHost, type McpHost, type McpOptions } from '../mcp/server';
 import { loadSettings, saveSettings, zagentHome } from '../settings/store';
-import type { AgentId, ZSettings } from '../settings/schema';
+import { AGENT_IDS, type AgentId, type ZSettings } from '../settings/schema';
+import { backend as registry } from '../backends/registry';
 import { isActive, type AgentSnapshot, type BoardMessage, type FeedItem, type IntegrationResult, type Settings, type WorkerPermission } from '../types';
 import { secureDir } from '../util/secret';
-import type { ApprovalSource, ApprovalView, CleanPlan, CleanResult, DiffResult, HubApi, HubEvent, MergePreview, MergeResult, ProjectView } from './api';
+import type { AgentInfo, ApprovalSource, ApprovalView, CleanPlan, CleanResult, DiffResult, HubApi, HubEvent, MergePreview, MergeResult, ProjectView, ReviewingView } from './api';
 import { Project } from './project';
 
 /** Flags da linha de comando: têm prioridade sobre as configurações gravadas. */
@@ -66,7 +67,7 @@ export class Hub implements HubApi {
     const log = this.opts.log ?? ((m: string) => process.stderr.write(m + '\n'));
     this.mcpHost = await startMcpHost((id) => (id ? this.projectsById.get(id)?.mcp : undefined), log);
     this.offApprovals = this.opts.approvals?.onChange(() => {
-      this.emit({ t: 'approvals', pending: this.opts.approvals!.pending() });
+      this.emit({ t: 'approvals', pending: this.opts.approvals!.pending(), reviewing: this.opts.approvals!.reviewing?.() ?? [] });
       this.emitProjects();
     });
   }
@@ -314,8 +315,8 @@ export class Hub implements HubApi {
     return this.project(projectId).cleanPlan();
   }
 
-  async clean(projectId: string, o?: { force?: boolean }): Promise<CleanResult> {
-    const { forgotten, ...r } = await this.writable(projectId).clean(o?.force);
+  async clean(projectId: string, o?: { force?: boolean; ids?: string[] }): Promise<CleanResult> {
+    const { forgotten, ...r } = await this.writable(projectId).clean(o?.force, o?.ids);
     for (const agentId of forgotten) this.emit({ t: 'agent_removed', projectId, agentId });
     if (forgotten.length) this.emitProjects();
     return r;
@@ -327,8 +328,23 @@ export class Hub implements HubApi {
     return this.opts.approvals?.pending() ?? [];
   }
 
-  async answerApproval(id: string, allow: boolean): Promise<boolean> {
-    return this.opts.approvals?.answer(id, allow) ?? false;
+  async answerApproval(id: string, allow: boolean, reason?: string): Promise<boolean> {
+    return this.opts.approvals?.answer(id, allow, reason) ?? false;
+  }
+
+  async reviewing(): Promise<ReviewingView[]> {
+    return this.opts.approvals?.reviewing?.() ?? [];
+  }
+
+  async agentsInfo(): Promise<Record<AgentId, AgentInfo>> {
+    const of = this.opts.backend ?? registry;
+    const out = {} as Record<AgentId, AgentInfo>;
+    for (const id of AGENT_IDS) {
+      const b = of(id);
+      const r = b.resolve();
+      out[id] = { installed: !!r, version: r?.version, label: b.label };
+    }
+    return out;
   }
 
   async getSettings(): Promise<{ settings: ZSettings; warnings: string[] }> {
