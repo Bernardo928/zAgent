@@ -14,7 +14,7 @@ const settle = () => new Promise((r) => setImmediate(r));
 async function setup(o: { hub?: FakeHub; level?: 0 | 1 | 2 | 3; layout?: 'wide' | 'narrow' } = {}) {
   const hub = o.hub ?? new FakeHub();
   const clock = { t: T0 + 134_000 };
-  const app = new App(hub, { colorLevel: o.level ?? 0, now: () => clock.t, layout: o.layout, integrate: async () => void hub.calls.push({ fn: 'integrate', args: [] }) });
+  const app = new App(hub, { colorLevel: o.level ?? 0, now: () => clock.t, layout: o.layout });
   const main = new MainView();
   await app.init(main);
   const press = async (...keys: string[]) => {
@@ -210,7 +210,7 @@ test('aprovações: respondida em outra aba e recusa com motivo', async () => {
   await press('3');
   assert.match(text(shot()), /Motivo da recusa \(o agente api recebe este texto\):/);
   await press('n', 'ã', 'o', 'enter');
-  assert.deepEqual(hub.called('answerApproval').at(-1)!.args, ['ap1', false]);
+  assert.deepEqual(hub.called('answerApproval').at(-1)!.args, ['ap1', false, 'não']);
   assert.match(text(shot()), /Recusado\. api recebeu o motivo\./);
   assert.equal(app.top.name, 'aprovações');
 });
@@ -274,17 +274,20 @@ test('limpeza: simulação, nível 2 só com juntados, nível 3 com não juntado
   const { press, shot, hub } = await setup();
   await press('C');
   assert.match(text(shot()), /Nada foi apagado ainda\. Marcados: 2, só os juntados\./);
+  assert.match(text(shot(110, 30)), /docs +não juntada +worktree \+ branch  2 commits só nessa branch/);
   await press('D');
   assert.match(text(shot()), /Apagar 2 itens juntados\?/);
   await press('s');
-  assert.equal(hub.called('remove').length, 1); // front (com agente)
-  assert.equal(hub.called('clean').length, 1); // zagent/velho (sem agente)
+  assert.equal(hub.called('remove').length, 0);
+  assert.deepEqual(hub.called('clean')[0].args, ['p1', { force: false, ids: ['zagent/front', 'zagent/velho'] }]);
   assert.match(text(shot()), /✓ 2 itens apagados\./);
   const s2 = await setup();
   await s2.press('C', 'j', 'j', 'space', 'D');
-  assert.match(text(s2.shot()), /! Entre os marcados há trabalho não juntado:/);
+  const t3 = text(s2.shot());
+  assert.match(t3, /! Entre os marcados há trabalho não juntado:/);
+  assert.match(t3, /docs: 2 commits só na branch zagent\/docs/);
   await s2.press('a', 'p', 'a', 'g', 'a', 'r', 'enter');
-  assert.deepEqual(s2.hub.called('remove').map((c) => c.args[1]), ['id-front', 'id-docs']);
+  assert.deepEqual(s2.hub.called('clean')[0].args, ['p1', { force: true, ids: ['zagent/front', 'zagent/velho', 'zagent/docs'] }]);
 });
 
 test('retomar: com sessão, enter vazio manda a instrução padrão', async () => {
@@ -355,3 +358,36 @@ test('evento do hub atualiza o card sem mudar a seleção', async () => {
   assert.equal(app.approvals.length, 0);
 });
 
+
+test('fase 3: revisor analisando, código de saída, base da branch, recusa sem motivo, diff e prévia com números', async () => {
+  const { press, shot, hub, app } = await setup();
+  hub.emit({ t: 'approvals', pending: [], reviewing: [{ id: 'r1', projectId: 'p1', agentId: 'id-api', agentName: 'api', shown: 'npm publish', startedAt: T0 }] });
+  let t = text(shot(60, 40));
+  assert.match(t, /│ pedido npm publish/);
+  assert.match(t, /│ Revisor de comandos analisando o pedido…/);
+  assert.match(t, /│ Saiu com código 1: npm ERR! Missing script/);
+  await press('enter');
+  assert.match(text(shot()), /branch  zagent\/api, saiu de 3f9e1c2/);
+  await press('enter', 'G', 'd');
+  t = text(shot(110, 30));
+  assert.match(t, /Diff  front  3 arquivos  \+5 -1  desde main/);
+  assert.match(t, /! 1 arquivo com mudanças sem commit não aparece aqui\./);
+  await press('esc', 'M');
+  t = text(shot());
+  assert.match(t, /De       zagent\/front  \(2 commits, \+42 -7\)/);
+  assert.match(t, /src\/api\/routes\.ts +\+30 -2/);
+  await press('esc');
+  hub.pending = [{ ...hub.pending[0] }];
+  app.approvals = structuredClone(hub.pending);
+  await press('a', '3', 'enter');
+  assert.deepEqual(hub.called('answerApproval')[0].args, ['ap1', false]);
+});
+
+test('configurações: versão dos agentes pelo agentsInfo', async () => {
+  const { press, shot, hub } = await setup();
+  await press(',', 'enter');
+  const t = text(shot());
+  assert.equal(hub.called('agentsInfo').length, 1);
+  assert.match(t, /\[x\] Claude Code   2\.1\.0/);
+  assert.match(t, /\[x\] OpenCode      não instalado/);
+});

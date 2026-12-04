@@ -152,9 +152,9 @@ export class ApprovalsView implements View {
       const r = this.field.key(k);
       if (r === 'esc') this.field = undefined;
       if (r === 'enter') {
+        const why = this.field!.value.trim();
         this.field = undefined;
-        // ponytail: o HubApi ainda não leva o motivo; a recusa vai sem o texto até ele ter o campo.
-        await this.answer(app, cur, false, `Recusado. ${clean(cur.agentName)} recebeu o motivo.`);
+        await this.answer(app, cur, false, why ? `Recusado. ${clean(cur.agentName)} recebeu o motivo.` : undefined, why || undefined);
       }
       return;
     }
@@ -192,11 +192,11 @@ export class ApprovalsView implements View {
     this.full = false;
   }
 
-  private async answer(app: App, a: ApprovalView, allow: boolean, msg?: string) {
+  private async answer(app: App, a: ApprovalView, allow: boolean, msg?: string, reason?: string) {
     const cmd = clean(a.shown.split('\n')[0]);
     let ok = false;
     try {
-      ok = await app.api.answerApproval(a.id, allow);
+      ok = reason === undefined ? await app.api.answerApproval(a.id, allow) : await app.api.answerApproval(a.id, allow, reason);
     } catch (e) {
       return app.flash(`✗ ${clean(App.why(e))}`);
     }

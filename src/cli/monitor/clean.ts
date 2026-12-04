@@ -41,10 +41,10 @@ export class CleanView implements View {
   private agentName(app: App, i: CleanItem) {
     return i.agentId ? clean(app.agents.find((a) => a.id === i.agentId)?.name ?? i.branch.replace(/^zagent\//, '')) : '-';
   }
-  private situation(i: CleanItem): [string, string] {
-    if (i.active) return ['rodando', 'em uso'];
-    if (i.dirty) return ['mudanças', 'arq. sem commit'];
-    if (!i.merged) return i.agentId ? ['não juntada', 'commits só nela'] : ['sem agente', ''];
+  private situation(i: CleanItem, wide: boolean): [string, string] {
+    if (i.active) return ['rodando', wide ? 'em uso: não mexo' : 'em uso'];
+    if (i.dirty) return ['mudanças', wide ? `${plural(i.uncommittedFiles, 'arquivo não salvo', 'arquivos não salvos')}` : `${i.uncommittedFiles} arq.`];
+    if (!i.merged) return i.agentId ? ['não juntada', wide ? `${plural(i.commits, 'commit', 'commits')} só nessa branch` : plural(i.commits, 'commit', 'commits')] : ['sem agente', ''];
     return ['juntada', ''];
   }
   private marked() {
@@ -82,7 +82,7 @@ export class CleanView implements View {
       const risky = sel.filter((i) => !i.merged || i.dirty);
       return frame(app, W, H, t, [
         ...para('! Entre os marcados há trabalho não juntado:', W, 'danger'),
-        ...risky.flatMap((i) => para(`${this.agentName(app, i)}: ${i.dirty ? 'mudanças não salvas no worktree' : `commits só na branch ${clean(i.branch)}`}`, W, 'fg', 3)),
+        ...risky.flatMap((i) => para(`${this.agentName(app, i)}: ${i.dirty ? `${plural(i.uncommittedFiles, 'arquivo não salvo', 'arquivos não salvos')} no worktree` : `${plural(i.commits, 'commit', 'commits')} só na branch ${clean(i.branch)}`}`, W, 'fg', 3)),
         ...para('Isso se perde e não dá para desfazer.', W),
         blank(),
         ...para('Para confirmar, digite apagar:', W),
@@ -94,7 +94,7 @@ export class CleanView implements View {
     const body: Line[] = [...para(`Nada foi apagado ainda. Marcados: ${sel.length}${sel.length && onlyMerged ? ', só os juntados' : ''}.`, W), blank()];
     items.forEach((i, n) => {
       const on = n === this.sel;
-      const [sit, extra] = this.situation(i);
+      const [sit, extra] = this.situation(i, W >= 80);
       const what = i.worktree ? 'worktree + branch' : `branch ${clean(i.branch)}`;
       const segs: Seg[] = [
         on ? seg('❯ ', 'accent') : seg('  '),
@@ -134,35 +134,19 @@ export class CleanView implements View {
     }
   }
 
-  /**
-   * Apaga os marcados. Itens com agente saem um a um (remove). Itens sem agente só saem pela limpeza
-   * do hub, que apaga todos os elegíveis de uma vez: por isso só quando todos eles estão marcados.
-   */
+  /** Apaga só os marcados (por branch); o hub nunca mexe em agente ativo. */
   private async run(app: App) {
     const sel = this.marked();
-    for (const i of sel.filter((x) => x.agentId)) {
-      try {
-        await app.api.remove(app.pid, i.agentId!, { force: !i.merged || i.dirty });
-        this.removed.push(i.branch);
-      } catch (e) {
-        this.kept.push([i.branch, why(e)]);
-      }
-    }
-    const loose = sel.filter((x) => !x.agentId);
-    if (loose.length) {
-      const force = loose.some((i) => !i.merged || i.dirty);
-      const eligible = this.plan!.items.filter((i) => !i.agentId && !i.active && (force || (i.merged && !i.dirty)));
-      if (eligible.every((i) => sel.includes(i))) {
-        try {
-          const r = await app.api.clean(app.pid, { force });
-          this.removed.push(...r.removed.filter((b) => loose.some((i) => i.branch === b)));
-          this.kept.push(...r.kept.map((x): [string, string] => [x.branch, clean(x.reason)]));
-        } catch (e) {
-          this.kept.push(...loose.map((i): [string, string] => [i.branch, why(e)]));
-        }
-      } else this.kept.push(...loose.map((i): [string, string] => [i.branch, 'itens sem agente só saem juntos; marque todos eles.']));
+    const force = sel.some((i) => !i.merged || i.dirty);
+    try {
+      const r = await app.api.clean(app.pid, { force, ids: sel.map((i) => i.branch) });
+      this.removed = r.removed;
+      this.kept = r.kept.map((x): [string, string] => [x.branch, clean(x.reason)]);
+    } catch (e) {
+      this.kept = sel.map((i): [string, string] => [i.branch, why(e)]);
     }
     this.state = 'result';
-    app.agents = app.agents.filter((a) => !this.removed.includes(a.branch ?? ''));
+    const gone = new Set(this.removed);
+    app.agents = app.agents.filter((a) => !gone.has(a.branch ?? ''));
   }
 }

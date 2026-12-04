@@ -1,13 +1,13 @@
 // Estado do monitor novo sobre o HubApi: projetos, cards, feeds, aprovações e configurações, a pilha
 // de telas e as teclas globais (docs/design-tui.md, seções 4 e 5.1). Sem terminal: quem desenha é
 // ./index.ts (runMonitor); os testes usam o hub falso (./fakeHub.ts).
-import type { ApprovalView, HubApi, HubEvent, ProjectView } from '../../core/hub/api';
+import type { ApprovalView, HubApi, HubEvent, ProjectView, ReviewingView } from '../../core/hub/api';
 import type { ZSettings } from '../../core/settings/schema';
 import type { AgentSnapshot, BoardMessage, FeedItem } from '../../core/types';
 import type { ColorLevel } from '../tui/color';
 import { getTheme } from '../tui/theme';
 import { renderLines, seg, type Ctx, type Key, type Line, type Seg } from '../tui/screen';
-import { plural } from '../tui/widgets';
+import { clean, plural } from '../tui/widgets';
 import { ApprovalsView } from './approvals';
 import { HelpView } from './views';
 
@@ -22,13 +22,8 @@ export interface MonitorOptions {
   now?: () => number;
   /** Layout largo: mostra a janela do projeto (tmux select-window). */
   onSwitchProject?: (projectId: string) => void | Promise<void>;
-  /** Integrar (`i`): o HubApi ainda não tem esse método; o hub passa a função. */
-  integrate?: (projectId: string) => Promise<void>;
-  /** Versão e instalação de cada agente, para as configurações. */
-  agentInfo?: () => Promise<Partial<Record<'claude' | 'opencode', { version?: string; installed: boolean }>>>;
   /** Valores que uma flag da linha de comando mudou só nesta sessão. */
   sessionFlags?: { maxConcurrent?: string; policy?: string };
-  /** Tela "Cor do portal" a partir das configurações (prévia). Sem ela, só o seletor. */
   /** Caminho do arquivo de configurações, para mostrar na tela. */
   settingsPath?: string;
   /** Cores do terminal, para Aparência (ex.: "256 (TERM=tmux-256color)"). */
@@ -56,6 +51,8 @@ export class App {
   feeds = new Map<string, FeedItem[]>();
   board: BoardMessage[] = [];
   approvals: ApprovalView[] = [];
+  /** Comandos que o revisor de comandos está analisando. */
+  reviewing: ReviewingView[] = [];
   settings?: ZSettings;
   settingsWarnings: string[] = [];
   conn: Conn = 'loading';
@@ -95,7 +92,8 @@ export class App {
     this.views = [main];
     this.unsub = this.api.subscribe((ev) => this.onEvent(ev));
     try {
-      const [projects, approvals, s] = await Promise.all([this.api.projects(), this.api.approvals(), this.api.getSettings()]);
+      const [projects, approvals, s, reviewing] = await Promise.all([this.api.projects(), this.api.approvals(), this.api.getSettings(), this.api.reviewing().catch(() => [])]);
+      this.reviewing = reviewing;
       this.projects = projects;
       this.approvals = approvals;
       this.settings = s.settings;
@@ -147,8 +145,9 @@ export class App {
         // Pedido que sumiu sem resposta daqui e já venceu: recusado por tempo.
         const ids = new Set(ev.pending.map((a) => a.id));
         for (const a of this.approvals)
-          if (!ids.has(a.id) && a.expiresAt <= this.now()) this.flash(`Recusado por tempo: ${a.shown} (${a.agentName}).`);
+          if (!ids.has(a.id) && a.expiresAt <= this.now()) this.flash(`Recusado por tempo: ${clean(a.shown.split('\n')[0])} (${clean(a.agentName)}).`);
         this.approvals = ev.pending;
+        if (ev.reviewing) this.reviewing = ev.reviewing;
         break;
       }
       case 'settings':

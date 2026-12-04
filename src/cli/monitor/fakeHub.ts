@@ -20,14 +20,14 @@ const feed = (...items: Array<[FeedItem['kind'], string, string?]>): FeedItem[] 
 
 export function sampleAgents(): AgentSnapshot[] {
   return [
-    agent('api', 'running', { toolCalls: 7, tokensOut: 1234, costUsd: 0.12, activity: 'rodando os testes' }),
+    agent('api', 'running', { toolCalls: 7, tokensOut: 1234, costUsd: 0.12, activity: 'rodando os testes', baseRef: '3f9e1c2' }),
     agent('infra', 'preparing'),
     agent('migra', 'queued'),
     agent('testes', 'waiting', { after: ['api', 'migra'] }),
     agent('cache', 'interrupted', { endedAt: T0 + 185_000, backend: 'opencode', model: 'gpt', sessionId: 's1' }),
     agent('deploy', 'skipped', { after: ['docs'] }),
     agent('relatorio', 'stopped', { endedAt: T0 + 72_000 }),
-    agent('docs', 'failed', { endedAt: T0 + 52_000, error: 'Saiu com código 1: npm ERR! Missing script: "lint"', costUsd: 0.03, toolCalls: 4, tokensOut: 300 }),
+    agent('docs', 'failed', { endedAt: T0 + 52_000, error: 'npm ERR! Missing script: "lint"', exitCode: 1, costUsd: 0.03, toolCalls: 4, tokensOut: 300 }),
     agent('front', 'done', { endedAt: T0 + 400_000, costUsd: 0.21, toolCalls: 12, tokensOut: 3400, diffStat: ' 3 files changed, 42 insertions(+), 7 deletions(-)', result: 'Formulário pronto; os testes passam.' }),
   ];
 }
@@ -141,7 +141,7 @@ export class FakeHub implements HubApi {
   integrate(pid: string, opts?: { verify?: boolean; instructions?: string }) {
     return this.rec('integrate', [pid, opts], { branch: 'zagent/integracao', path: '', merged: [], conflicts: [], skipped: [] });
   }
-  diff(pid: string, id: string) { return this.rec('diff', [pid, id], { text: SAMPLE_DIFF, lines: 20, truncated: false, base: 'main', branch: this.find(pid, id).branch ?? '', files: [], uncommitted: [] }); }
+  diff(pid: string, id: string) { return this.rec('diff', [pid, id], { text: SAMPLE_DIFF, lines: 20, truncated: false, base: 'main', branch: this.find(pid, id).branch ?? '', files: [{ path: 'src/api/routes.ts', add: 2, del: 1 }, { path: 'src/api/schema.ts', add: 3, del: 0 }, { path: 'assets/logo.png', add: -1, del: -1 }], uncommitted: [' M notas.txt'] }); }
   mergePreview(pid: string, id: string) { return this.rec('mergePreview', [pid, id], structuredClone(this.preview)); }
   merge(pid: string, id: string) { return this.rec('merge', [pid, id], this.mergeResult); }
   remove(pid: string, id: string, opts?: { force?: boolean }) { return this.rec('remove', [pid, id, opts], undefined); }

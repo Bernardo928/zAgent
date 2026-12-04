@@ -241,11 +241,10 @@ export class SettingsView implements View {
   render(app: App, W: number, H: number): Line[] {
     if (!this.asked) {
       this.asked = true;
-      void app.opts.agentInfo?.().then((i) => ((this.info = i), app.changed())).catch(() => (this.info = {}));
-      if (!app.opts.agentInfo) {
-        this.info = {};
-        this.noInfo = true;
-      }
+      app.api.agentsInfo().then(
+        (i) => ((this.info = i), app.changed()),
+        () => ((this.info = {}), (this.noInfo = true), app.changed()),
+      );
     }
     this.W = W;
     const s = app.settings;

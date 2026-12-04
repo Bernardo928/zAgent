@@ -3,7 +3,7 @@ import type { CleanItem, CleanPlan, DiffResult, MergePreview } from '../../core/
 import type { AgentSnapshot } from '../../core/types';
 import { sanitize } from '../../core/util/sanitize';
 import { wrap } from '../../core/util/width';
-import { blank, line, seg, type Key, type Line, type Seg } from '../tui/screen';
+import { blank, line, seg, spread, type Key, type Line, type Seg } from '../tui/screen';
 import { clean, Confirm, fmtInt, keyBar, para, plural, type KeyPair } from '../tui/widgets';
 import { App, type View } from './app';
 import { MainView } from './main';
@@ -106,14 +106,20 @@ export class DiffView implements View {
     if (this.state === 'error') return frame(app, W, H, ttl('Diff', nm), [line([seg(' '), seg('✗ Não consegui gerar o diff. O git respondeu:', 'error')]), ...para(this.err, W, 'fg', 3)], back);
     const r = this.res!;
     if (!this.files.length) return frame(app, W, H, ttl('Diff', nm), para(`Sem mudanças: ${clean(r.branch)} é igual a ${clean(r.base)}.`, W), back);
-    const add = this.files.reduce((n, f) => n + f.add, 0);
-    const del = this.files.reduce((n, f) => n + f.del, 0);
-    const body = this.body(W);
+    // Totais do hub (contam também o que o corte de linhas deixou de fora); sem eles, os do texto.
+    const stats = r.files?.length ? r.files : this.files;
+    const add = stats.reduce((n, f) => n + Math.max(0, f.add), 0);
+    const del = stats.reduce((n, f) => n + Math.max(0, f.del), 0);
+    const nFiles = stats.length;
+    const nUnc = r.uncommitted?.length ?? 0;
+    const warn = nUnc ? para(`! ${plural(nUnc, 'arquivo com mudanças sem commit não aparece', 'arquivos com mudanças sem commit não aparecem')} aqui.`, W, 'warn') : [];
+    const body = [...warn, ...this.body(W)];
+    this.starts = this.starts.map((s) => s + warn.length);
     if (r.truncated) body.push(...para(`! Diff cortado em ${fmtInt(r.lines)} linhas. Veja tudo com:`, W, 'warn'), ...para(`git diff ${clean(r.base)}...${clean(r.branch)}`, W, 'fg', 3));
     const room = H - 2;
     this.top = Math.min(this.top, Math.max(0, body.length - room));
     const fi = this.starts.filter((s) => s <= this.top).length || 1;
-    const t = ttl('Diff', nm, plural(this.files.length, 'arquivo', 'arquivos'), `+${fmtInt(add)} -${fmtInt(del)}`, `desde ${clean(r.base)}`, W >= 80 ? `arquivo ${fi} de ${this.files.length}` : '');
+    const t = ttl('Diff', nm, plural(nFiles, 'arquivo', 'arquivos'), `+${fmtInt(add)} -${fmtInt(del)}`, `desde ${clean(r.base)}`, W >= 80 ? `arquivo ${fi} de ${this.files.length}` : '');
     const keys: KeyPair[] = [['↑↓', 'rolar'], ...(W >= 80 ? [['PgUp PgDn', 'página'], ['g G', 'início e fim']] as KeyPair[] : []), ['tab', 'arquivo'], ['M', 'juntar'], ['esc', 'voltar']];
     return frame(app, W, H, t, body.slice(this.top), keys);
   }
@@ -196,15 +202,22 @@ export class MergeView implements View {
         ], [['m', 'pedir ao agente'], ['D', 'apagar'], ['esc', 'voltar']]);
     }
     const pv = this.pv!;
+    const stats = pv.fileStats ?? [];
+    const sum = (k: 'add' | 'del') => stats.reduce((n, f) => n + Math.max(0, f[k]), 0);
     const body: Line[] = [
-      line([seg(' '), seg('De       ', 'muted'), seg(branch, 'accent2'), seg(`  (${plural(pv.commits.length, 'commit', 'commits')})`, 'muted')]),
+      line([seg(' '), seg('De       ', 'muted'), seg(branch, 'accent2'), seg(`  (${plural(pv.commits.length, 'commit', 'commits')}${stats.length ? `, +${fmtInt(sum('add'))} -${fmtInt(sum('del'))}` : ''})`, 'muted')]),
       line([seg(' '), seg('Para     ', 'muted'), seg(target, 'accent2'), seg(', a branch atual do projeto')]),
       line([seg(' '), seg('Comando  ', 'muted'), seg(`git merge --no-ff ${branch}`)]),
       blank(),
       line([seg(' '), seg('Commits', 'fg', { bold: true })]),
       ...pv.commits.map((c) => line([seg('   '), seg(clean(c.hash).slice(0, 7), 'accent2'), seg('  ' + clean(c.subject))])),
       line([seg(' '), seg('Arquivos', 'fg', { bold: true })]),
-      ...pv.files.map((f) => line([seg('   ' + clean(f))])),
+      ...pv.files.map((f, i) => {
+        const st = stats[i];
+        const num = !st ? '' : st.add < 0 ? 'binário' : [st.add ? `+${st.add}` : '', st.del ? `-${st.del}` : ''].filter(Boolean).join(' ');
+        return spread([seg('   ' + clean(f))], num ? [seg(num, 'muted')] : [], W - 1);
+      }),
+      ...(pv.uncommitted?.length ? [blank(), ...para(`! ${plural(pv.uncommitted.length, 'arquivo sem commit', 'arquivos sem commit')} no worktree de ${nm} não ${pv.uncommitted.length === 1 ? 'entra' : 'entram'} no juntar.`, W, 'warn')] : []),
       blank(),
       line([seg(' Não faz push: tudo fica só na sua máquina.')]),
     ];
@@ -328,8 +341,8 @@ export class RemoveView implements View {
     }
     const lose: Line[] = [];
     if (!it || !it.merged)
-      lose.push(...para(this.commits.length ? `${plural(this.commits.length, 'commit', 'commits')}: ${this.commits.join(', ')}` : 'os commits que só existem nessa branch', W, 'fg', 3));
-    if (it?.dirty) lose.push(...para('mudanças não salvas no worktree', W, 'fg', 3));
+      lose.push(...para(this.commits.length ? `${plural(this.commits.length, 'commit', 'commits')}: ${this.commits.join(', ')}` : it?.commits ? `${plural(it.commits, 'commit', 'commits')} só nessa branch` : 'os commits que só existem nessa branch', W, 'fg', 3));
+    if (it?.dirty) lose.push(...para(`${plural(it.uncommittedFiles, 'arquivo mudado e não salvo', 'arquivos mudados e não salvos')} no worktree`, W, 'fg', 3));
     const body = [
       ...para(`! ${branch || nm} NÃO foi juntada. Você vai perder:`, W, 'danger'),
       ...lose,

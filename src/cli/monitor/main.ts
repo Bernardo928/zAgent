@@ -176,7 +176,7 @@ export class MainView implements View {
       cardHead(app, a, W, true),
       ...kv('agente', `${agentLabel(a.backend)}${a.model ? `, modelo ${clean(a.model)}` : ''}`, W, 8),
       ...kv('guarda', pol, W, 8),
-      ...(a.branch ? kv('branch', clean(a.branch), W, 8, 2, 'accent2') : []),
+      ...(a.branch ? kv('branch', clean(a.branch) + (a.baseRef ? `, saiu de ${clean(a.baseRef)}` : ''), W, 8, 2, 'accent2') : []),
       ...kv('pasta', path ? relative(path, a.cwd) || '.' : a.cwd, W, 8, 2, 'accent2'),
       ...kv('tarefa', clean(a.task), W, 8),
       line([seg('  ' + '─'.repeat(Math.max(0, W - 4)), 'border')]),
@@ -301,8 +301,7 @@ export class MainView implements View {
     if (r !== 'yes') return;
     this.confirm = undefined;
     if (cf.kind === 'quit') return app.done?.('quit');
-    if (!app.opts.integrate) return app.flash('✗ Integrar ainda não está disponível neste hub.');
-    await this.call(app, () => app.opts.integrate!(app.pid));
+    await this.call(app, () => app.api.integrate(app.pid, { verify: true }));
   }
 
   private async fieldKey(app: App, k: Key) {

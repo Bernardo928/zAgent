@@ -77,7 +77,7 @@ function action(f: FeedItem): [string, string, 'fg' | 'error' | 'warn'] | undefi
 /** Linhas `  │ <etiqueta> <texto>` das ações (as últimas `max`, ou todas). */
 export function actionLines(app: App, a: AgentSnapshot, W: number, max = 2): Line[] {
   const items = (app.feeds.get(a.id) ?? []).map(action).filter((x): x is NonNullable<typeof x> => !!x);
-  const ap = app.approvals.find((x) => x.agentId === a.id);
+  const ap = app.approvals.find((x) => x.agentId === a.id) ?? app.reviewing.find((x) => x.agentId === a.id);
   if (ap) items.push(['pedido', clean(ap.shown.split('\n')[0]), 'warn']);
   return items.slice(-max).map(([tag, text, role]) =>
     line(fit([seg('  │ ', 'muted'), seg(tag.length >= 6 ? tag.slice(0, 6) : tag.padStart(6), 'muted'), seg(' '), seg(text, role)], W)),
@@ -102,6 +102,7 @@ export function footerText(app: App, a: AgentSnapshot, wide: boolean): [string, 
   switch (a.status) {
     case 'running':
       if (ap) return [wide ? '! Esperando você aprovar este comando. Tecle a para ver.' : '! Esperando você aprovar. Tecle a.', 'warn'];
+      if (app.reviewing.some((x) => x.agentId === a.id)) return ['Revisor de comandos analisando o pedido…', 'muted'];
       return [`agora: ${clean(a.activity) || '…'}`, 'muted'];
     case 'preparing':
       return [wide && a.isolated ? `Criando o worktree em .zagent/worktrees/${a.name}…` : 'Criando o worktree…', 'muted'];
@@ -120,8 +121,11 @@ export function footerText(app: App, a: AgentSnapshot, wide: boolean): [string, 
     }
     case 'stopped':
       return ['Parado por você. m manda nova instrução.', 'muted'];
-    case 'failed':
-      return [clean(a.error) || 'Saiu com erro.', 'muted'];
+    case 'failed': {
+      const err = clean(a.error).replace(/^Saiu com código \d+[:.]?\s*/, '');
+      if (a.exitCode === undefined || a.exitCode === null) return [err || 'Saiu com erro.', 'muted'];
+      return [err ? `Saiu com código ${a.exitCode}: ${err}` : `Saiu com código ${a.exitCode}.`, 'muted'];
+    }
     case 'done':
       return [statText(a.diffStat) ?? clean(a.result).slice(0, 200) ?? 'Pronto.', 'muted'];
   }
@@ -171,7 +175,7 @@ export function cardFoot(app: App, a: AgentSnapshot, W: number): Line {
   const [text, role] = footerText(app, a, wide);
   let right: Seg[] = [];
   if (wide) right = a.branch ? [seg(clean(a.branch), 'muted')] : [];
-  else if (a.status === 'running' && !app.approvals.some((x) => x.agentId === a.id)) right = a.toolCalls || a.tokensOut ? [seg(a.tokensOut ? counts(a) : plural(a.toolCalls, 'ação', 'ações'), 'muted')] : [];
+  else if (a.status === 'running' && !app.approvals.some((x) => x.agentId === a.id) && !app.reviewing.some((x) => x.agentId === a.id)) right = a.toolCalls || a.tokensOut ? [seg(a.tokensOut ? counts(a) : plural(a.toolCalls, 'ação', 'ações'), 'muted')] : [];
   else if ((a.status === 'done' || a.status === 'failed') && a.costUsd > 0 && !app.merged.has(a.id)) right = [seg(fmtCost(a.costUsd), 'muted')];
   const l = spread([seg('  │ ', 'muted'), seg(text, role)], right, W - 1);
   return line([...l.segs, seg(' ')]);

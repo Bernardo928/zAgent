@@ -417,8 +417,6 @@ function tuiOptions(api: HubApi, p: Parsed, layout: 'wide' | 'narrow'): RunOptio
   return {
     layout,
     onSwitchProject: (id) => selectProjectWindow(id),
-    integrate: async (pid) => void (await api.integrate(pid, { verify: true })),
-    agentInfo: () => api.agentsInfo(),
     sessionFlags: {
       maxConcurrent: p.overrides.maxConcurrent !== undefined ? String(p.overrides.maxConcurrent) : undefined,
       policy: p.overrides.permission,
