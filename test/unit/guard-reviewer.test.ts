@@ -89,3 +89,12 @@ test('no máximo 2 revisões ao mesmo tempo', async () => {
   const dt = Date.now() - t0;
   assert.ok(dt >= 600, `levou ${dt} ms`);
 });
+
+test('prazo conta a espera na fila de vagas: estourou = DÚVIDA', async () => {
+  const rv = createReviewer({ backend: fake(answer(ok('APROVA'), 400)), timeoutMs: 600, maxConcurrent: 1 });
+  const t0 = Date.now();
+  const rs = await Promise.all(['1', '2', '3'].map((c) => rv.review(req(c))));
+  assert.equal(rs[0].verdict, 'APROVA');
+  assert.equal(rs[2].verdict, 'DUVIDA');
+  assert.ok(Date.now() - t0 < 1500, `levou ${Date.now() - t0} ms`);
+});
