@@ -50,6 +50,11 @@ try {
   const win = await app.firstWindow();
   await win.setViewportSize?.({ width: 1480, height: 900 });
   await win.waitForSelector('.xterm');
+  // O terminal principal (node-pty carregado dentro do Electron) abriu o shell.
+  const ptyOk = await win
+    .waitForFunction(() => (document.querySelector('.xterm-rows')?.textContent ?? '').trim().length > 0, null, { timeout: 15000 })
+    .then(() => true, () => false);
+  check(ptyOk, 'terminal principal (node-pty no Electron) mostra o shell');
   for (let i = 0; i < 50 && !existsSync(mcpFile); i++) await sleep(100);
   const { url, token } = JSON.parse(readFileSync(mcpFile, 'utf8'));
   await win.screenshot({ path: `${out}/1-inicio.png` });
