@@ -246,7 +246,7 @@ export const COM_REGRA = new Set([
   'docker', 'podman', 'nerdctl', 'kubectl', 'helm', 'terraform', 'tofu', 'npm', 'pnpm', 'yarn', 'bun', 'cargo', 'twine',
   'gem', 'fdisk', 'sfdisk', 'cfdisk', 'parted', 'gdisk', 'sgdisk', 'diskutil', 'alias', 'nc', 'ncat', 'netcat',
   'socat', 'awk', 'gawk', 'mawk', 'nawk', 'curl', 'wget', 'rsync', 'export', 'declare', 'typeset', 'local', 'readonly',
-  'source', '.', 'su', 'sudo', 'doas', 'pkexec', 'ssh',
+  'source', '.', 'su', 'sudo', 'doas', 'pkexec', 'ssh', 'cmd',
 ]);
 /** Esse nome nos argumentos de um comando desconhecido indica que ele roda outro comando. */
 export const relevante = (n: string) =>
@@ -465,6 +465,10 @@ export function regras(e: Exec, rc: RuleCtx): Finding[] {
       break;
     case 'nc': case 'ncat': case 'netcat':
       if (o.some((x) => /^-[a-zA-Z]*[ec]/.test(x) || /^--(exec|sh-exec|lua-exec)/.test(x))) add(dangerous(`${name} -e abre shell pela rede`));
+      break;
+    case 'cmd':
+      // cmd /c "…" (Windows): sintaxe do cmd não é analisada
+      if (argv.slice(1).some((x) => /^\/[ck]$/i.test(x))) add(dangerous('cmd /c não analisado'));
       break;
     case 'ssh':
       // ssh host comando: roda em outra máquina, fora do alcance da análise

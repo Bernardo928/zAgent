@@ -277,6 +277,27 @@ export function unwrap(words: Word[]): Unwrapped {
         }
         return fim({ gitConfig: cfg });
       }
+      case 'flock':
+      case 'script':
+      case 'runuser':
+      case 'sg': {
+        // texto de -c/--command roda num shell; runuser/sg também podem rodar o resto direto
+        if (nome === 'runuser') u.privileged = true;
+        const j = a.findIndex((x) => x === '-c' || x === '--command');
+        if (j > 0 && j + 1 < w.length) {
+          u.via.push(nome);
+          u.scripts.push(emb(a[j + 1], `${nome} -c`));
+          return u;
+        }
+        if (nome === 'sg' && w.length > 2) {
+          u.via.push('sg');
+          u.scripts.push(emb(a[2], 'sg'));
+          return u;
+        }
+        if (nome !== 'runuser') return fim();
+        i = pulaOpcoes(w, 1, 'ugGlsw', ['user', 'group', 'supp-group', 'shell', 'whitelist-environment']);
+        break;
+      }
       case 'trap':
         // trap 'comando' SINAL: o texto roda depois, no mesmo shell
         if (w[1] && !/^-[lp]?$/.test(a[1]) && a[1] !== '') {
