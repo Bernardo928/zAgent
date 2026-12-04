@@ -33,6 +33,7 @@ const STATUS: Record<AgentSnapshot['status'], [string, (s: string) => string]> =
   failed: ['FALHOU', C.failed],
   stopped: ['PARADO', C.stopped],
   skipped: ['PULADO', C.stopped],
+  interrupted: ['INTERROMPIDO', C.stopped],
 };
 
 /** Nome curto (até 6 colunas) de cada ferramenta no feed. Sem a tabela, "MultiEdit" virava "tiEdit". */
