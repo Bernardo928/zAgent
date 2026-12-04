@@ -18,6 +18,10 @@ const configs = [
   { ...node, entryPoints: ['src/desktop/main.ts'], outfile: 'dist/main.js' },
   { ...node, entryPoints: ['src/desktop/preload.ts'], outfile: 'dist/preload.js' },
   { ...node, entryPoints: ['src/cli/index.ts'], outfile: 'dist/cli.js', external: [], banner: { js: '#!/usr/bin/env node' } },
+  // Guarda de comandos: hook do Claude Code.
+  { ...node, entryPoints: ['src/entries/guard-hook.ts'], outfile: 'dist/guard-hook.js', external: [] },
+  // Guarda de comandos: plugin do OpenCode (ESM, carregado pelo próprio OpenCode).
+  { ...node, entryPoints: ['src/entries/opencode-plugin.ts'], outfile: 'dist/opencode-plugin.js', format: 'esm', external: [] },
   { entryPoints: ['src/desktop/renderer/app.ts'], outfile: 'dist/renderer/app.js', bundle: true, platform: 'browser', format: 'iife', target: 'chrome120', sourcemap: true },
 ];
 

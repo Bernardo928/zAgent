@@ -4,6 +4,8 @@
 // de comandos (docs/pesquisa.md, seção 1.5).
 import { join } from 'node:path';
 import { z } from 'zod';
+import { GUARD_TOOL } from '../guard/mcpTool';
+import { HOOK_ENV, hookSettings } from '../guard/hookConfig';
 import { MAIN_ALLOWED_TOOLS } from '../orchestrator/prompts';
 import { short } from '../util/text';
 import { contentText, exitFinal, parseJson, summarizeTool } from './common';
@@ -51,7 +53,8 @@ const rule = z.string().regex(/^[A-Za-z_][\w-]*(\(.+\))?$/);
 const WorkerSettings = z.strictObject({
   // false explícito vence um `.claude/settings*.json` do projeto com true, que desligaria os hooks daqui.
   disableAllHooks: z.literal(false),
-  permissions: z.strictObject({ allow: z.array(rule), deny: z.array(rule) }),
+  // Opcional: o agente principal só leva o hook (as permissões são as suas).
+  permissions: z.strictObject({ allow: z.array(rule), deny: z.array(rule) }).optional(),
   hooks: z
     .strictObject({
       PreToolUse: z.array(
@@ -157,16 +160,21 @@ export const claude: AgentBackend = {
   mainCommand(ctx) {
     const mcpFile = join(ctx.runDir, `main-${ctx.tag}.mcp.json`);
     const promptFile = join(ctx.runDir, `main-${ctx.tag}.prompt.md`);
-    return {
-      bin: claudeBin(),
-      args: ['--mcp-config', mcpFile, '--append-system-prompt-file', promptFile, '--allowedTools', MAIN_ALLOWED_TOOLS, ...ctx.extra],
-      // wait_agents pode levar até 30 minutos.
-      env: { MCP_TOOL_TIMEOUT: process.env.MCP_TOOL_TIMEOUT || '1800000' },
-      files: [
-        { path: mcpFile, content: JSON.stringify(mcpServers(ctx.mcp)) },
-        { path: promptFile, content: ctx.systemPrompt },
-      ],
-    };
+    const args = ['--mcp-config', mcpFile, '--append-system-prompt-file', promptFile, '--allowedTools', MAIN_ALLOWED_TOOLS];
+    // wait_agents pode levar até 30 minutos.
+    const env: Record<string, string> = { MCP_TOOL_TIMEOUT: process.env.MCP_TOOL_TIMEOUT || '1800000' };
+    const files = [
+      { path: mcpFile, content: JSON.stringify(mcpServers(ctx.mcp)) },
+      { path: promptFile, content: ctx.systemPrompt },
+    ];
+    if (ctx.guardHook) {
+      // Guarda no principal: o hook pede (`ask`) e o Claude abre o prompt nativo na aba.
+      const settingsFile = join(ctx.runDir, `main-${ctx.tag}.settings.json`);
+      files.push({ path: settingsFile, content: workerSettingsJson({ disableAllHooks: false, hooks: hookSettings(ctx.guardHook) }) });
+      args.push('--settings', settingsFile);
+      Object.assign(env, ctx.guardHook.env);
+    }
+    return { bin: claudeBin(), args: [...args, ...ctx.extra], env, files };
   },
 
   workerCommand(ctx) {
@@ -174,7 +182,13 @@ export const claude: AgentBackend = {
     const allow = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'TodoWrite'];
     if (ctx.commands !== 'none') allow.push('Bash');
     if (ctx.mcp) allow.push('mcp__zagent__board_post', 'mcp__zagent__board_read');
-    const settings = workerSettingsJson({ disableAllHooks: false, permissions: { allow, deny: DENY_RULES } });
+    const guard = ctx.commands === 'guarded' ? ctx.guardHook : undefined;
+    // Com a guarda, quem recusa é ela (com revisor e aprovação); uma regra deny passaria por cima de você.
+    const settings = workerSettingsJson({
+      disableAllHooks: false,
+      permissions: { allow, deny: guard ? [] : DENY_RULES },
+      ...(guard ? { hooks: hookSettings(guard) } : {}),
+    });
     const files = [{ path: settingsFile, content: settings }];
 
     // Isolado do projeto: sem .claude/settings*.json (podem desligar os hooks da guarda) e sem o .mcp.json
@@ -187,13 +201,22 @@ export const claude: AgentBackend = {
     }
     // Seguro: sem Bash nenhum. Só tirar da allowlist não basta: o acceptEdits aprova sozinho rm, mv, cp e sed na pasta.
     if (ctx.commands === 'none') args.push('--disallowedTools', 'Bash');
+    // O `ask` do hook (e o que pediria aprovação) vai para a ferramenta `aprovar` do MCP do agente.
+    // Sem MCP não há quem aprove: o `ask` vira recusa (docs/pesquisa.md, ponto 5).
+    if (guard && ctx.mcp) args.push('--permission-prompt-tool', `mcp__zagent__${GUARD_TOOL}`);
     if (ctx.commands === 'bypass') args.push('--dangerously-skip-permissions');
     else args.push('--permission-mode', 'acceptEdits');
     if (ctx.model) args.push('--model', ctx.model);
     if (ctx.resumeId) args.push('--resume', ctx.resumeId);
     else args.push('--append-system-prompt', ctx.systemPrompt);
     // Com o padrão (10), uma chave inválida (401) fica minutos tentando de novo.
-    const env = { CLAUDE_CODE_MAX_RETRIES: process.env.CLAUDE_CODE_MAX_RETRIES || '2' };
+    const env: Record<string, string> = { CLAUDE_CODE_MAX_RETRIES: process.env.CLAUDE_CODE_MAX_RETRIES || '2' };
+    // A aprovação pode esperar você até o prazo da fila (10 min por padrão).
+    // Nunca menos que o prazo da fila + 1 min: senão a chamada cai antes de você responder.
+    if (guard) {
+      const min = (Number(guard.env[HOOK_ENV.approvalSec]) || 600) * 1000 + 60_000;
+      Object.assign(env, { MCP_TOOL_TIMEOUT: String(Math.max(Number(process.env.MCP_TOOL_TIMEOUT) || 0, min)) }, guard.env);
+    }
     return { bin: claudeBin(), args, env, stdin: ctx.prompt, files };
   },
 
@@ -202,7 +225,8 @@ export const claude: AgentBackend = {
     const args = ['-p', '--tools', '', '--setting-sources', 'user', '--strict-mcp-config', '--no-session-persistence', '--output-format', 'json'];
     if (ctx.model) args.push('--model', ctx.model);
     if (ctx.jsonSchema) args.push('--json-schema', JSON.stringify(ctx.jsonSchema));
-    return { bin: claudeBin(), args, env: {}, stdin: ctx.prompt, files: [] };
+    // Revisor tem prazo curto: erro da API não pode ficar minutos em retry.
+    return { bin: claudeBin(), args, env: { CLAUDE_CODE_MAX_RETRIES: '1' }, stdin: ctx.prompt, files: [] };
   },
 
   parser: claudeParser,
