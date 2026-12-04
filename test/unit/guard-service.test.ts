@@ -147,7 +147,7 @@ async function client(s: GuardService) {
   await server.connect(a);
   const c = new Client({ name: 't', version: '0' });
   await c.connect(b);
-  return async (args: object) => JSON.parse(((await c.callTool({ name: 'aprovar', arguments: args })).content as any)[0].text);
+  return async (args: Record<string, unknown>) => JSON.parse(((await c.callTool({ name: 'aprovar', arguments: args })).content as any)[0].text);
 }
 
 test('ferramenta aprovar: formato do --permission-prompt-tool', async () => {
