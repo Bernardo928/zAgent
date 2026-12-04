@@ -19,6 +19,8 @@ export const HOOK_ENV = {
   policy: 'ZAGENT_GUARD_POLICY',
   root: 'ZAGENT_GUARD_ROOT',
   isolated: 'ZAGENT_GUARD_ISOLATED',
+  /** Prazo da fila de aprovações (s): o backend espera a ferramenta `aprovar` pelo menos isso. */
+  approvalSec: 'ZAGENT_GUARD_APPROVAL_SEC',
 } as const;
 
 /** Prazo do hook no Claude (s). Ele só classifica: passou disso, algo travou, e o onFailure bloqueia. */
@@ -71,6 +73,8 @@ export interface GuardHookOptions {
   /** Pasta do agente (raiz do worktree; no principal, o projeto). */
   agentRoot?: string;
   isolated: boolean;
+  /** O mesmo approvalTimeoutSec do GuardService. Padrão 600. */
+  approvalTimeoutSec?: number;
   /** Caminho do dist/guard-hook.js. Padrão: ao lado do bundle que está rodando. */
   script?: string;
 }
@@ -82,6 +86,7 @@ export function guardHookFor(mode: GuardMode, o: GuardHookOptions): GuardHook {
     [HOOK_ENV.mode]: mode,
     [HOOK_ENV.policy]: o.policy,
     [HOOK_ENV.isolated]: o.isolated ? '1' : '0',
+    [HOOK_ENV.approvalSec]: String(o.approvalTimeoutSec ?? 600),
   };
   if (o.agentRoot) env[HOOK_ENV.root] = o.agentRoot;
   return { command: `${quote(process.execPath)} ${quote(script)}`, env };

@@ -5,7 +5,7 @@
 import { join } from 'node:path';
 import { z } from 'zod';
 import { GUARD_TOOL } from '../guard/mcpTool';
-import { hookSettings } from '../guard/hookConfig';
+import { HOOK_ENV, hookSettings } from '../guard/hookConfig';
 import { MAIN_ALLOWED_TOOLS } from '../orchestrator/prompts';
 import { short } from '../util/text';
 import { contentText, exitFinal, parseJson, summarizeTool } from './common';
@@ -212,7 +212,11 @@ export const claude: AgentBackend = {
     // Com o padrão (10), uma chave inválida (401) fica minutos tentando de novo.
     const env: Record<string, string> = { CLAUDE_CODE_MAX_RETRIES: process.env.CLAUDE_CODE_MAX_RETRIES || '2' };
     // A aprovação pode esperar você até o prazo da fila (10 min por padrão).
-    if (guard) Object.assign(env, { MCP_TOOL_TIMEOUT: process.env.MCP_TOOL_TIMEOUT || '1800000' }, guard.env);
+    // Nunca menos que o prazo da fila + 1 min: senão a chamada cai antes de você responder.
+    if (guard) {
+      const min = (Number(guard.env[HOOK_ENV.approvalSec]) || 600) * 1000 + 60_000;
+      Object.assign(env, { MCP_TOOL_TIMEOUT: String(Math.max(Number(process.env.MCP_TOOL_TIMEOUT) || 0, min)) }, guard.env);
+    }
     return { bin: claudeBin(), args, env, stdin: ctx.prompt, files };
   },
 

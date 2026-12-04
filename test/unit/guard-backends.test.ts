@@ -33,7 +33,7 @@ test('claude paralelo guardado: hook, --permission-prompt-tool, sem deny fixo, a
   assert.equal(s.hooks.PreToolUse[0].hooks[0].command, hook.command);
   assert.equal(s.hooks.PreToolUse[0].hooks[0].onFailure, 'block');
   assert.equal(l.env.ZAGENT_GUARD_MODE, 'worker');
-  assert.equal(l.env.MCP_TOOL_TIMEOUT, process.env.MCP_TOOL_TIMEOUT || '1800000');
+  assert.ok(Number(l.env.MCP_TOOL_TIMEOUT) >= 660_000);
 });
 
 test('claude paralelo sem guarda (none/bypass ou sem hook): sem hook e sem prompt tool', () => {
@@ -109,4 +109,17 @@ test('plugin do OpenCode: seguro passa, perigoso pergunta à aprovar, task e fal
   await assert.rejects(before({ tool: 'bash' }, { args: {} }), /inválido/);
   await assert.rejects(guardBefore('/w', { ...env, [PLUGIN_ENV.auth]: 'Bearer errado' }, '/home/u')({ tool: 'bash' }, { args: { command: 'node -e 0 # ok' } }), /não respondeu/);
   await assert.rejects(guardBefore('/w', hook.env, '/home/u')({ tool: 'bash' }, { args: { command: 'git push' } }), /sem endpoint/);
+});
+
+test('MCP_TOOL_TIMEOUT do paralelo guardado: nunca menor que o prazo da aprovação + 60 s', (t) => {
+  const prev = process.env.MCP_TOOL_TIMEOUT;
+  t.after(() => (prev === undefined ? delete process.env.MCP_TOOL_TIMEOUT : (process.env.MCP_TOOL_TIMEOUT = prev)));
+  const h = (approvalTimeoutSec?: number) => guardHookFor('worker', { policy: 'review', isolated: true, script: '/d/g.js', approvalTimeoutSec });
+  process.env.MCP_TOOL_TIMEOUT = '60000';
+  assert.equal(claude.workerCommand(ctx({ guardHook: h() })).env.MCP_TOOL_TIMEOUT, '660000');
+  assert.equal(claude.workerCommand(ctx({ guardHook: h(1200) })).env.MCP_TOOL_TIMEOUT, '1260000');
+  process.env.MCP_TOOL_TIMEOUT = '5000000';
+  assert.equal(claude.workerCommand(ctx({ guardHook: h() })).env.MCP_TOOL_TIMEOUT, '5000000');
+  delete process.env.MCP_TOOL_TIMEOUT;
+  assert.equal(claude.workerCommand(ctx({ guardHook: h(30) })).env.MCP_TOOL_TIMEOUT, '90000');
 });

@@ -85,7 +85,7 @@ test('processo do hook: JSON válido no stdout ou nada, código 0', () => {
 test('guardHookFor: comando com o script entre aspas e só dados não secretos no ambiente', () => {
   const h = guardHookFor('worker', { policy: 'ask', agentRoot: "/w/it's", isolated: true, script: '/d/guard-hook.js' });
   assert.ok(h.command.endsWith(" '/d/guard-hook.js'"));
-  assert.deepEqual(h.env, { ZAGENT_GUARD_MODE: 'worker', ZAGENT_GUARD_POLICY: 'ask', ZAGENT_GUARD_ISOLATED: '1', ZAGENT_GUARD_ROOT: "/w/it's" });
+  assert.deepEqual(h.env, { ZAGENT_GUARD_MODE: 'worker', ZAGENT_GUARD_POLICY: 'ask', ZAGENT_GUARD_ISOLATED: '1', ZAGENT_GUARD_APPROVAL_SEC: '600', ZAGENT_GUARD_ROOT: "/w/it's" });
   const m = guardHookFor('main', { policy: 'review', isolated: false, script: '/d/g.js' });
   assert.equal(m.env.ZAGENT_GUARD_MODE, 'main');
   assert.equal(m.env.ZAGENT_GUARD_ROOT, undefined);
