@@ -53,6 +53,7 @@ const STATUS_LABEL: Record<AgentSnapshot['status'], string> = {
   failed: 'falhou',
   stopped: 'parado',
   skipped: 'pulado',
+  interrupted: 'interrompido',
 };
 
 function toast(text: string, status?: AgentSnapshot['status']) {
