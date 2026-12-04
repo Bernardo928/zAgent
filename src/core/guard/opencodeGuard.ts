@@ -9,7 +9,6 @@
 import { homedir } from 'node:os';
 import { classify } from './classify';
 import { HOOK_ENV } from './hookConfig';
-import { asPolicy, decide } from './policy';
 
 export const PLUGIN_ENV = { url: 'ZAGENT_GUARD_URL', auth: 'ZAGENT_GUARD_AUTH' } as const;
 
@@ -61,7 +60,8 @@ export function guardBefore(directory: string, env: Record<string, string | unde
       isolated: env[HOOK_ENV.isolated] === '1',
       platform: process.platform === 'win32' ? 'win32' : 'posix',
     });
-    if (decide(v.level, asPolicy(env[HOOK_ENV.policy]), 'worker') === 'pass') return;
+    // A política atual é aplicada no hub (ferramenta `aprovar`).
+    if (v.level === 'safe') return;
     const denied = await askApproval(env, command, cwd);
     if (denied !== null) throw new Error(denied);
   };

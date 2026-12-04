@@ -58,7 +58,9 @@ export function hookDecision(raw: string, env: Record<string, string | undefined
       isolated: env[HOOK_ENV.isolated] === '1',
       platform: process.platform === 'win32' ? 'win32' : 'posix',
     });
-    if (decide(v.level, asPolicy(env[HOOK_ENV.policy]), mode) === 'pass') return { code: 0 };
+    // Paralelo: pede sempre a partir de `dangerous`; a política atual é aplicada no hub (ferramenta `aprovar`),
+    // então trocar de `auto` para `ask` vale na hora. Principal: não tem hub, aplica a política daqui.
+    if (mode === 'worker' ? v.level === 'safe' : decide(v.level, asPolicy(env[HOOK_ENV.policy]), mode) === 'pass') return { code: 0 };
     const nivel = v.level === 'catastrophic' ? 'catastrófico' : 'perigoso';
     return out('ask', `zAgent: comando ${nivel} precisa de aprovação (${v.reasons[0] ?? 'sem detalhe'}).`);
   } catch (e) {

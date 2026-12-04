@@ -42,8 +42,9 @@ test('nunca responde allow', () => {
       for (const p of ['auto', 'ask', 'review']) assert.notEqual(decision(hookDecision(comCmd(c), env(m, p), '/home/u')), 'allow');
 });
 
-test('worker: auto deixa o perigoso sem decisão; catastrófico sempre ask', () => {
-  assert.equal(decision(hookDecision(comCmd('git push'), env('worker', 'auto'), '/home/u')), 'nenhuma');
+test('worker: pede a partir de perigoso em qualquer política (a política vale no hub)', () => {
+  assert.equal(decision(hookDecision(comCmd('git push'), env('worker', 'auto'), '/home/u')), 'ask');
+  assert.equal(decision(hookDecision(comCmd('echo oi'), env('worker', 'auto'), '/home/u')), 'nenhuma');
   assert.equal(decision(hookDecision(comCmd('git push'), env('worker', 'review'), '/home/u')), 'ask');
   assert.equal(decision(hookDecision(comCmd('rm -rf /'), env('worker', 'auto'), '/home/u')), 'ask');
 });

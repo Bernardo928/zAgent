@@ -212,6 +212,13 @@ const show = (r) => JSON.stringify({ code: r.out.code, tr: r.toolResult?.content
   check(!marca(r.work, 'marca-cata.txt'), 'catastrófico recusado: não rodou');
 }
 
+// 5b) Perigoso em auto: o hook pede mesmo assim e quem libera é a política atual no hub.
+{
+  const rev = reviewer('RECUSA');
+  const r = await caso('auto-perigoso', { command: (w) => `node -e 0 && touch ${w}/marca-auto.txt`, policy: 'auto', rev });
+  check(marca(r.work, 'marca-auto.txt') && r.toolCalls.length === 1 && rev.calls === 0, `auto: perigoso liberado pela política do hub ${show(r)}`);
+}
+
 // 6) Projeto com .claude/settings.json {"disableAllHooks": true} não desliga a guarda.
 {
   const r = await caso('desliga-hooks', {
