@@ -168,13 +168,24 @@ try {
   ctl2.close();
   h2.child.kill('SIGKILL');
   spawnSync('tmux', ['kill-session', '-t', S2]);
-  // O worker órfão ainda roda; para ele (no hub de verdade, o grupo seria parado ao fechar).
-  spawnSync('pkill', ['-f', 'tarefa lento demorada']);
+  // O worker ficou órfão (grupo próprio); o hub novo tem que recolhê-lo ao reabrir.
+  const cardFile = readdirSync(join(c, '.zagent', 'state', 'agents'))[0];
+  const orphan = JSON.parse(readFileSync(join(c, '.zagent', 'state', 'agents', cardFile), 'utf8')).proc?.pid;
+  const isAlive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  check(!!orphan && isAlive(orphan), 'worker órfão vivo depois da queda do hub');
 
   const S3 = 'zagent-hube2e3-' + process.pid;
   const h3 = await startHub(S3, c);
   const ctl3 = await control(h3.info.sock);
   const [old] = await ctl3.call('agents', pc.id);
+  check(await until(() => !isAlive(orphan), 5000), 'hub novo matou o worker órfão');
   check(old?.status === 'interrupted', `depois da queda o agente aparece como interrompido (${old?.status})`);
   const feed = await ctl3.call('feed', pc.id, old.id);
   check(feed.length > 0, 'feed do agente voltou do histórico');

@@ -10,6 +10,7 @@ import { backend as registry } from '../backends/registry';
 import type { AgentBackend, AgentRef, ExecutionTarget, GuardHook, NEvent, Workspace, WorkerCtx } from '../backends/types';
 import { TerminalTarget } from '../exec/terminal';
 import type { AgentEvent, AgentSnapshot, AgentStatus, BoardMessage, FeedItem, IntegrationResult, Settings, WorkerPermission } from '../types';
+import { fingerprint, type ProcRef } from '../util/orphan';
 import { secureDir, tokenEquals } from '../util/secret';
 import { cleanForTerminal, short } from '../util/text';
 import { createWorktree, diffStat, git, mergeBranch } from './git';
@@ -42,6 +43,8 @@ interface AgentRuntime {
   afterIds: string[];
   /** Já juntou as branches das dependências (só na primeira execução). */
   afterPrepared?: boolean;
+  /** Processo em execução (pid + impressão digital), gravado para recolher órfãos se o hub cair. */
+  procRef?: ProcRef;
   /** Ocupa uma vaga do limite global (gate). */
   slot?: boolean;
   /**
@@ -97,7 +100,7 @@ export interface OrchestratorDeps {
 
 /** O que o orquestrador grava no histórico. */
 export interface HistorySink {
-  saveAgent(rec: { snap: AgentSnapshot; baseRef?: string }): void;
+  saveAgent(rec: { snap: AgentSnapshot; baseRef?: string; proc?: ProcRef }): void;
   appendFeed(agentId: string, items: FeedItem[]): void;
   appendBoard(msg: BoardMessage): void;
   appendIntegration(r: IntegrationResult): void;
@@ -662,6 +665,7 @@ export class Orchestrator {
       return;
     }
     rt.proc = proc;
+    if (proc.pid) rt.procRef = { pid: proc.pid, fp: fingerprint(proc.pid) };
     const parser = backend.parser();
     const apply = (evs: NEvent[]) => {
       for (const ev of evs) this.apply(rt, ev);
@@ -689,6 +693,7 @@ export class Orchestrator {
     proc.on('close', (code) => {
       if (buf.trim()) apply(parser.line(buf.trim()));
       rt.proc = undefined;
+      rt.procRef = undefined;
       rt.snap.exitCode = code;
       this.scheduleFlush(rt);
       // Parado por você: o "final" da CLI (se vier) não conta.
@@ -795,7 +800,7 @@ export class Orchestrator {
     if (rt.flushTimer) clearTimeout(rt.flushTimer);
     rt.flushTimer = undefined;
     const feed = rt.pending.splice(0);
-    this.store?.saveAgent({ snap: rt.snap, baseRef: rt.baseRef });
+    this.store?.saveAgent({ snap: rt.snap, baseRef: rt.baseRef, proc: rt.procRef });
     this.store?.appendFeed(rt.snap.id, feed);
     this.emit({ agent: { ...rt.snap }, feed });
   }

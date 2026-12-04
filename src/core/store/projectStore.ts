@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { isActive, type AgentSnapshot, type BoardMessage, type FeedItem, type IntegrationResult } from '../types';
+import { killOrphan, type ProcRef } from '../util/orphan';
 import { secureDir } from '../util/secret';
 import { writeAtomic } from './atomic';
 import { appendJsonl, compactJsonl, readJsonl } from './jsonl';
@@ -23,6 +24,8 @@ export interface AgentRecord {
   snap: AgentSnapshot;
   /** Commit de onde a branch saiu (base do diff). */
   baseRef?: string;
+  /** Processo do agente enquanto roda (para recolher órfãos se o hub cair). */
+  proc?: ProcRef;
 }
 
 const ID = /^[a-z0-9-]{1,64}$/;
@@ -72,10 +75,13 @@ export class ProjectStore {
         const rec = JSON.parse(readFileSync(join(dir, f), 'utf8')) as AgentRecord;
         if (!rec?.snap?.id || rec.snap.id !== f.slice(0, -5)) continue;
         if (isActive(rec.snap.status)) {
+          // O hub caiu com o agente rodando: o processo (grupo próprio) pode ter ficado órfão.
+          if (!this.readOnly) killOrphan(rec.proc);
           rec.snap.status = 'interrupted';
           rec.snap.activity = 'Interrompido (o zAgent fechou); r retoma';
           rec.snap.endedAt ??= Date.now();
         }
+        delete rec.proc;
         out.push(rec);
       } catch { /* arquivo ilegível: ignora */ }
     }
