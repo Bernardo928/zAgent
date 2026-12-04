@@ -91,25 +91,38 @@ export class CleanView implements View {
       ], [['enter', 'apagar'], ['esc', 'voltar']], { help: false, right: [] });
     }
     const onlyMerged = sel.every((i) => i.merged && !i.dirty);
-    const body: Line[] = [...para(`Nada foi apagado ainda. Marcados: ${sel.length}${sel.length && onlyMerged ? ', só os juntados' : ''}.`, W), blank()];
+    const wide = W >= 80;
+    const marked = `${sel.length}${sel.length && onlyMerged ? ', só os juntados' : ''}`;
+    const body: Line[] = [
+      ...para(wide ? `Marcados: ${plural(sel.length, 'item', 'itens')}${sel.length && onlyMerged ? ', só os juntados' : ''}. Espaço marca e desmarca.` : `Nada foi apagado ainda. Marcados: ${marked}.`, W),
+      blank(),
+    ];
+    const pad = (t: string, n: number) => (t + ' '.repeat(n)).slice(0, n);
     items.forEach((i, n) => {
       const on = n === this.sel;
-      const [sit, extra] = this.situation(i, W >= 80);
-      const what = i.worktree ? 'worktree + branch' : `branch ${clean(i.branch)}`;
+      const [sit, extra] = this.situation(i, wide);
       const segs: Seg[] = [
         on ? seg('❯ ', 'accent') : seg('  '),
         seg(`[${this.marks[n]}] `),
-        seg((this.agentName(app, i) + ' '.repeat(10)).slice(0, 10), 'fg', { bold: true }),
-        seg((sit + ' '.repeat(14)).slice(0, 14), i.active ? 'running' : i.merged && !i.dirty ? 'ok' : 'warn'),
-        seg(what),
+        seg(pad(this.agentName(app, i), 10), 'fg', { bold: true }),
+        seg(pad(sit, 14), i.active ? 'running' : i.merged && !i.dirty ? 'ok' : 'warn'),
       ];
-      if (extra) segs.push(seg('  ' + extra, 'muted'));
-      if (W >= 80 && i.worktree) segs.push(seg('   ' + shortDir(i.worktree), 'accent2'));
+      if (wide) {
+        // Colunas fixas (seção 5.6): o que existe, a pasta (ou a branch) e o detalhe.
+        const what = i.worktree ? 'worktree + branch' : 'branch';
+        const where = i.worktree ? shortDir(i.worktree) : clean(i.branch);
+        segs.push(seg(pad(what, 20)), seg(pad(where, 28), 'accent2'), seg(extra || (i.worktree ? clean(i.branch) : ''), 'muted'));
+      } else {
+        segs.push(seg(i.worktree ? 'worktree + branch' : `branch ${clean(i.branch)}`));
+        if (extra) segs.push(seg('  ' + extra, 'muted'));
+      }
       body.push(line(segs, on ? 'selection' : undefined));
       if (on) this.focus = body.length;
     });
-    body.push(blank(), ...para('Nunca mexe em agente rodando. Só apaga em .zagent/.', W, 'muted'));
-    return frame(app, W, H, t, body, [['↑↓', 'escolher'], ['espaço', 'marcar'], ['D', 'apagar marcados'], ['esc', 'voltar']], { right: [seg('simulação', 'muted')] });
+    body.push(blank(), ...para(wide ? 'Nunca mexe em agente rodando. Só apaga dentro de .zagent/. Pela linha de comando: zagent clean.' : 'Nunca mexe em agente rodando. Só apaga em .zagent/.', W, 'muted'));
+    const keys: KeyPair[] = [['↑↓', 'escolher'], ['espaço', 'marcar'], ['D', 'apagar marcados'], ['esc', 'voltar']];
+    if (wide) return frame(app, W, H, [...t, seg('  simulação: nada foi apagado ainda', 'muted')], body, keys);
+    return frame(app, W, H, t, body, keys, { right: [seg('simulação', 'muted')] });
   }
 
   async key(app: App, k: Key): Promise<void> {

@@ -122,9 +122,9 @@ export class MainView implements View {
     if (this.detail && a) out.push(['↑↓', 'rolar'], ...(STATE_KEYS[a.status] ?? []), ['b', 'quadro'], ['esc', 'voltar']);
     else {
       if (a) out.push(...(STATE_KEYS[a.status] ?? []), ['enter', 'abrir']);
-      out.push(['n', 'novo'], ['b', 'quadro']);
+      // Prioridade da seção 4.7: as gerais antes de integrar e limpeza.
+      out.push(['n', 'novo'], ['b', 'quadro'], ['o', 'projetos'], [',', 'config'], ['q', 'sair']);
       if (app.agents.some((x) => x.status === 'done')) out.push(['i', 'integrar'], ['C', 'limpeza']);
-      out.push(['o', 'projetos'], [',', 'config'], ['q', 'sair']);
     }
     const seen = new Set<string>();
     return out.filter(([k]) => !seen.has(k) && !!seen.add(k));

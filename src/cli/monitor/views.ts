@@ -78,7 +78,8 @@ export class HelpView implements View {
       out.push(line([seg(' '), seg('Monitor', 'fg', { bold: true })]), ...MONITOR_B.map((r) => line(row(...r))));
     }
     out.push(line([seg(' '), seg('Símbolos', 'fg', { bold: true })]));
-    for (const l of wrap(SYMS, W - 4)) out.push(line([seg('   ' + l)]));
+    // Quebra só entre pares (símbolo e rótulo ficam juntos).
+    for (const l of wrap(SYMS.replace(/(\S) (?=\S)/g, '$1\u00a0'), W - 4)) out.push(line([seg('   ' + l.replace(/\u00a0/g, ' '))]));
     out.push(...para('Em qualquer tela: ? ajuda, a aprovações, esc ou q voltam, ctrl+c pede para sair.', W, 'muted'));
     return out;
   }

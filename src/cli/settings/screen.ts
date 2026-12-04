@@ -257,7 +257,9 @@ export class SettingsView implements View {
       : wide ? [['↑↓', 'campo'], ['espaço', 'marcar'], ['←→', 'mudar'], ['enter', 'editar'], ['tab', 'seções'], ['esc', 'voltar']]
       : this.sec < 0 ? [['enter', 'abrir'], ['↑↓', 'escolher'], ['esc', 'voltar']]
       : this.sec === 0 && !this.models ? [['espaço', 'mostrar'], ['enter', 'modelos'], ['←→', 'mudar'], ['esc', 'voltar']]
-      : [['espaço', 'escolher'], ['←→', 'mudar'], ['enter', 'editar'], ['esc', 'voltar']];
+      : this.models ? [['enter', 'editar'], ['espaço', 'marcar'], ['esc', 'voltar']]
+      : this.sec === 1 ? [['espaço', 'escolher'], ['←→', 'mudar'], ['esc', 'voltar']]
+      : [['←→', 'mudar'], ['esc', 'voltar']];
     const bar = keyBar(keys, W, { flash: app.flashNow });
     if (!s) return [title, line([seg(' Carregando as configurações…', 'muted')]), ...fill([], H - 3), bar];
     let body: Line[];

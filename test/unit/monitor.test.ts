@@ -274,7 +274,8 @@ test('limpeza: simulação, nível 2 só com juntados, nível 3 com não juntado
   const { press, shot, hub } = await setup();
   await press('C');
   assert.match(text(shot()), /Nada foi apagado ainda\. Marcados: 2, só os juntados\./);
-  assert.match(text(shot(110, 30)), /docs +não juntada +worktree \+ branch  2 commits só nessa branch/);
+  assert.match(shot(110, 30)[0], /Limpeza  zagent  simulação: nada foi apagado ainda/);
+  assert.match(text(shot(110, 30)), /docs +não juntada +worktree \+ branch +\.zagent\/worktrees\/docs +2 commits só nessa branch/);
   await press('D');
   assert.match(text(shot()), /Apagar 2 itens juntados\?/);
   await press('s');
@@ -419,4 +420,19 @@ test('sino: no layout largo só pelos pedidos do projeto do monitor', async () =
   const narrow = await setup({ hub, layout: 'narrow' });
   narrow.shot();
   assert.equal(narrow.app.bell, true);
+});
+
+test('barras: esc voltar nunca sai; configurações por seção; prioridade do monitor; 0,3k tok; legenda por pares', async () => {
+  const { press, shot } = await setup();
+  const last = (W: number) => shot(W, 24)[23];
+  assert.match(shot(110, 30)[29], /q sair/);
+  assert.doesNotMatch(shot(110, 30)[29], /C limpeza/); // não coube: sai antes de , config e q sair
+  await press(',', 'j', 'j', 'enter');
+  assert.match(last(60), /^ ←→ mudar  esc voltar +\? ajuda $/);
+  await press('esc', 'esc', 'G', 'd');
+  assert.match(last(46), /esc voltar/);
+  await press('esc');
+  assert.match(text(shot(110, 30)), /4 ações  0,3k tok/);
+  await press('?');
+  for (const l of shot(46, 40)) assert.doesNotMatch(l, /(▸|◔|◌|◷|↯|↷|▢|✗|✓) *$/);
 });

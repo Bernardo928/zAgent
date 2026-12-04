@@ -11,7 +11,7 @@ import type { Role } from './theme';
 /** `US$ 0,37`. */
 export const fmtCost = (usd: number) => 'US$ ' + usd.toFixed(2).replace('.', ',');
 /** `1,2k tok`. */
-export const fmtTok = (n: number) => (n >= 1000 ? (n / 1000).toFixed(1).replace('.', ',') + 'k' : String(n)) + ' tok';
+export const fmtTok = (n: number) => (n >= 100 ? (n / 1000).toFixed(1).replace('.', ',') + 'k' : String(n)) + ' tok';
 /** `+31.204`: milhar com ponto. */
 export const fmtInt = (n: number) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 /** `m:ss`. */
@@ -66,10 +66,15 @@ export function keyBar(pairs: KeyPair[], W: number, opts: { help?: boolean; flas
   if (opts.flash) return line([seg(' '), seg(truncate(opts.flash, inner), flashRole(opts.flash))], 'surface');
   const right: Seg[] = opts.help === false ? [] : [seg('?', 'accent2'), seg(' ajuda')];
   const room = inner - segsWidth(right) - (right.length ? 2 : 0);
+  // `esc` (voltar, cancelar) nunca sai da barra: o espaço dele fica reservado antes das dicas opcionais.
+  const w = ([k, d]: KeyPair) => width(k) + 1 + width(d) + 2;
+  let reserved = pairs.filter(([k]) => k === 'esc').reduce((n, p) => n + w(p), 0);
   const left: Seg[] = [];
-  for (const [k, d] of pairs) {
-    const add = [...(left.length ? [seg('  ')] : []), seg(k, 'accent2'), seg(' ' + d)];
-    if (segsWidth(left) + segsWidth(add) > room) continue;
+  for (const p of pairs) {
+    const must = p[0] === 'esc';
+    if (must) reserved -= w(p);
+    const add = [...(left.length ? [seg('  ')] : []), seg(p[0], 'accent2'), seg(' ' + p[1])];
+    if (segsWidth(left) + segsWidth(add) + reserved > room) continue;
     left.push(...add);
   }
   return titleBar(left, right, W);
