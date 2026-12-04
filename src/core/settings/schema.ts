@@ -17,7 +17,7 @@ export const SettingsSchema = z.object({
     /** Agente dos paralelos: um id ativo, ou 'same' (o mesmo do principal). */
     defaultWorker: z.union([agentId, z.literal('same')]),
     /** Modelos por agente; vazio = padrão da CLI. O revisor da integração usa o do worker. */
-    models: z.record(agentId, z.object({ main: model.optional(), worker: model.optional() }).strict()),
+    models: z.partialRecord(agentId, z.object({ main: model.optional(), worker: model.optional() }).strict()),
   }),
   guard: z.object({
     policy: z.enum(['review', 'ask', 'auto']),
@@ -104,8 +104,9 @@ export function validateSettings(raw: unknown): { settings: ZSettings; warnings:
       delete parent[key as string];
       warnings.push(`${name}: valor inválido removido`);
     } else if (isObj(parent) || Array.isArray(parent)) {
+      // Campo que faltava (arquivo de uma versão anterior): só completa, sem aviso.
+      if (at(data, path) !== undefined) warnings.push(`${name}: valor inválido; voltou ao padrão`);
       (parent as Record<PropertyKey, unknown>)[key] = clone(fallback);
-      warnings.push(`${name}: valor inválido; voltou ao padrão`);
     } else {
       // O pai nem é objeto: refaz o ramo de cima.
       const top = path[0] as string;
