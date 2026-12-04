@@ -98,7 +98,7 @@ const reviewer = (verdict) => ({ calls: 0, async review() { this.calls++; return
  * Roda um caso: o modelo falso chama Bash com `command` uma vez e depois encerra.
  * `onPending` responde a fila quando aparecer um item.
  */
-async function caso(nome, { command, policy = 'review', rev = null, onPending, projectSettings, allowBash }) {
+async function caso(nome, { command, before, policy = 'review', rev = null, onPending, projectSettings, allowBash }) {
   const home = join(R, nome, 'home');
   const work = join(R, nome, 'work');
   const runDir = join(R, nome, 'run');
@@ -108,7 +108,9 @@ async function caso(nome, { command, policy = 'review', rev = null, onPending, p
     writeFileSync(join(work, '.claude', 'settings.json'), JSON.stringify(projectSettings));
   }
   const cmd = command(work);
-  writeFileSync(scriptFile, JSON.stringify({ turns: [{ tool_use: { name: 'Bash', input: { command: cmd, description: 'teste' } } }, { text: 'Pronto.' }] }));
+  // `before`: um comando anterior (ex.: um cd) num turno próprio.
+  const pre = before ? [{ tool_use: { name: 'Bash', input: { command: before(work), description: 'antes' } } }] : [];
+  writeFileSync(scriptFile, JSON.stringify({ turns: [...pre, { tool_use: { name: 'Bash', input: { command: cmd, description: 'teste' } } }, { text: 'Pronto.' }] }));
   const audit = [];
   service = new GuardService({ policy, reviewer: rev, approvalTimeoutSec: 30, audit: (e) => audit.push(e), home });
   current = agentOf(work);
@@ -217,6 +219,26 @@ const show = (r) => JSON.stringify({ code: r.out.code, tr: r.toolResult?.content
     projectSettings: { disableAllHooks: true },
   });
   check(!marca(r.work, 'marca-desliga.txt') && r.audit.length === 1, `disableAllHooks do projeto: guarda continuou ${show(r)}`);
+}
+
+// 7) cd para fora do worktree num turno, depois `touch` relativo: seguro na pasta do agente, perigoso na real.
+//    A aprovar não pode liberar pela política o que o hook (cwd real) pediu.
+{
+  const fora = join(R, 'cd-fora', 'fora');
+  mkdirSync(fora, { recursive: true });
+  const rev = reviewer('APROVA');
+  const r = await caso('cd-fora', {
+    before: () => `cd ${fora}`, command: () => 'touch marca-cd.txt', rev,
+    onPending: (v, s) => setTimeout(() => s.answer(v.id, false), 50),
+  });
+  if (marca(r.work, 'marca-cd.txt')) {
+    // O claude voltou o cwd para a pasta do agente: o comando era seguro lá de verdade.
+    console.log('nota: o claude devolveu o cwd para o worktree; cenário do cd não se aplica nesta versão');
+    check(r.toolCalls.length === 0, 'cd-fora: rodou no worktree sem aprovação');
+  } else {
+    check(!existsSync(join(fora, 'marca-cd.txt')), `cd-fora: não rodou fora do worktree ${show(r)}`);
+    check(r.pend.length === 1 && rev.calls === 0, 'cd-fora: foi para a fila, sem revisor (nunca liberado pela política)');
+  }
 }
 
 if (process.env.GUARD_E2E_ALLOWLIST) {
