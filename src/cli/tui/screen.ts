@@ -165,7 +165,15 @@ export class Screen {
     emitKeypressEvents(this.input);
     if (this.input.isTTY) this.input.setRawMode(true);
     this.input.resume();
-    this.keyHandler = (str, key) => onKey(keyOf(str, key));
+    this.keyHandler = (str, key) => {
+      // esc seguido de uma tecla em menos de 500 ms chega como meta+tecla: vira as duas teclas.
+      const sq = (key as { sequence?: string }).sequence;
+      if ((key as { meta?: boolean }).meta && sq?.length === 2 && sq[0] === '\x1b' && sq[1] !== '[' && sq[1] !== 'O') {
+        onKey('esc');
+        return onKey(keyOf(sq[1], { name: sq[1] === '\r' ? 'return' : undefined }));
+      }
+      onKey(keyOf(str, key));
+    };
     this.input.on('keypress', this.keyHandler);
     this.out.on('resize', () => {
       this.prev = [];
