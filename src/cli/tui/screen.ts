@@ -27,9 +27,27 @@ export interface Line {
 export interface Ctx {
   theme: Theme;
   level: ColorLevel;
+  /** Modo ASCII (seção 8.5): todo símbolo vira o equivalente ASCII, com a mesma largura. */
+  ascii?: boolean;
 }
 
-export const ctxOf = (themeName: string | undefined, level: ColorLevel): Ctx => ({ theme: getTheme(themeName), level });
+export const ctxOf = (themeName: string | undefined, level: ColorLevel, ascii = false): Ctx => ({ theme: getTheme(themeName), level, ascii });
+
+/** Modo ASCII: liga com TERM=dumb ou locale sem UTF-8. */
+export function detectAscii(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.TERM === 'dumb') return true;
+  const loc = env.LC_ALL || env.LC_CTYPE || env.LANG || '';
+  return !!loc && !/utf-?8/i.test(loc);
+}
+
+// Tabela da seção 8.5: cada símbolo e o ASCII de 1 coluna.
+const ASCII: Record<string, string> = {
+  '▸': '*', '◔': '+', '◌': '.', '◷': ':', '↯': '/', '↷': '-', '▢': '=', '✗': 'x', '✓': 'v', '❯': '>', '↳': '>',
+  '‹': '<', '›': '>', '✦': '*', '…': '~', '↑': 'k', '↓': 'j', '←': 'h', '→': 'l',
+  '─': '-', '━': '-', '│': '|', '┌': '+', '┐': '+', '└': '+', '┘': '+', '┤': '+', '┬': '+',
+};
+const ASCII_RE = new RegExp(`[${Object.keys(ASCII).join('')}]`, 'g');
+export const toAscii = (s: string) => s.replace(ASCII_RE, (c) => ASCII[c]);
 
 // Atalhos para montar linhas.
 export const seg = (t: string, r: Role = 'fg', o: Omit<Seg, 't' | 'r'> = {}): Seg => ({ t, r, ...o });
@@ -90,7 +108,7 @@ export function renderLine(ctx: Ctx, l: Line, cols: number): string {
   let out = open;
   for (const s of segs) {
     const p = paint(segStyle(ctx, s), ctx.level);
-    out += p(s.t);
+    out += p(ctx.ascii ? toAscii(s.t) : s.t);
     // Fechar um pedaço pode desligar o negrito ou o inverso do fundo da linha (níveis 0 e 1): reabre.
     if (open && ctx.level < 2) out += open;
   }
@@ -115,6 +133,7 @@ export function keyOf(str: string | undefined, key: { name?: string; ctrl?: bool
   if (key.ctrl && n) return `ctrl-${n}`;
   if (n === 'return' || n === 'enter') return 'enter';
   if (n === 'escape') return 'esc';
+  if (n === 'tab' && key.shift) return 'shift-tab';
   if (n === 'up' || n === 'down' || n === 'left' || n === 'right' || n === 'tab' || n === 'backspace' || n === 'pageup' || n === 'pagedown' || n === 'home' || n === 'end') return n;
   if (n === 'space') return 'space';
   if (str && str.length >= 1) return str;
