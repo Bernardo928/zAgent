@@ -24,6 +24,9 @@ export interface ApprovalView {
   shown: string;
   level: 'dangerous' | 'catastrophic';
   reasons: string[];
+  /** Pasta onde o comando vai rodar (worktree do agente, ou o projeto quando sem isolamento). */
+  cwd: string;
+  isolated: boolean;
   reviewer?: { verdict: ReviewVerdict; motivo: string };
   createdAt: number;
   expiresAt: number;

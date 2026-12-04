@@ -64,17 +64,23 @@ export class ApprovalsView implements View {
       ? `${rv.verdict === 'DUVIDA' ? 'em dúvida' : rv.verdict === 'APROVA' ? 'aprovou' : 'recusou'}: "${clean(rv.motivo)}"`
       : a.level === 'catastrophic' ? 'não decide comandos catastróficos' : '';
     if (rtext) out.push(...kv('revisor', rtext, W, 9));
-    if (ag) {
+    // Sempre a pasta do pedido (vale para pedidos de outros projetos): relativa ao projeto na tela
+    // estreita, com ~ na larga.
+    const cwd = a.cwd ?? ag?.cwd;
+    if (cwd) {
+      const proj = app.projects.find((p) => p.id === a.projectId)?.path;
       const home = process.env.HOME;
-      const p = home && ag.cwd.startsWith(home) ? '~' + ag.cwd.slice(home.length) : ag.cwd;
-      out.push(...kv('pasta', clean(p) + (ag.isolated ? '' : ' (sem isolamento)'), W, 9, 2, 'accent2'));
+      const isol = a.isolated ?? ag?.isolated ?? true;
+      const p = W < 80 && proj && isol && cwd.startsWith(proj + '/') ? cwd.slice(proj.length + 1)
+        : home && (cwd === home || cwd.startsWith(home + '/')) ? '~' + cwd.slice(home.length) : cwd;
+      out.push(...kv('pasta', clean(p) + (isol ? '' : ' (sem isolamento)'), W, 9, 2, 'accent2'));
     }
     const cmd = shownCommand(a);
     const cl = commandLines(cmd, W);
     const shown = this.full ? cl : cl.slice(0, maxCmd);
     out.push(...shown);
     const inv = countInvisible(cmd);
-    if (inv) out.push(...para(`! O comando tem ${plural(inv, 'caractere invisível ou de controle', 'caracteres invisíveis ou de controle')}, mostrados como \\u{…}. Leia com atenção.`, W, 'warn', 2));
+    if (inv) out.push(...para(`O comando tem ${plural(inv, 'caractere invisível ou de controle', 'caracteres invisíveis ou de controle')}, mostrados como \\u{…}. Leia com atenção.`, W, 'warn', 2, [seg('! ', 'warn')]));
     const cut = cl.length - shown.length;
     if (cut) out.push(...para(`… mais ${plural(cut, 'linha', 'linhas')}. Tecle enter para ver o comando inteiro antes de aprovar.`, W, 'muted', 2));
     return { lines: out, cut };

@@ -116,6 +116,8 @@ export class GuardService implements ApprovalSource {
       shown,
       level: v.level as ApprovalView['level'],
       reasons: v.reasons,
+      cwd: c.cwd,
+      isolated: c.isolated,
       ...(review ? { reviewer: { verdict: review.verdict, motivo: review.motivo } } : {}),
       createdAt: now,
       expiresAt: now + sec * 1000,

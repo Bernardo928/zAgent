@@ -55,7 +55,7 @@ export class ProjectsView implements View {
       body.push(line([seg(' '), seg('Abertos', 'fg', { bold: true })]));
       open.forEach((p, i) => {
         const extra: Seg[] = [];
-        if (p.active) extra.push(seg(W >= 80 ? `▸ ${p.active} rodando  ` : `▸${p.active} `, 'running'));
+        if (p.running) extra.push(seg(W >= 80 ? `▸ ${p.running} rodando  ` : `▸${p.running} `, 'running'));
         if (p.approvals) extra.push(seg(W >= 80 ? `! ${plural(p.approvals, 'aprovação', 'aprovações')}  ` : `!${p.approvals} `, 'warn'));
         if (p.id === app.pid) extra.push(seg(' este', 'muted'));
         body.push(item(i, p.name, p.path, extra));

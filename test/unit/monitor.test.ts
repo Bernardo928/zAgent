@@ -391,3 +391,12 @@ test('configurações: versão dos agentes pelo agentsInfo', async () => {
   assert.match(t, /\[x\] Claude Code   2\.1\.0/);
   assert.match(t, /\[x\] OpenCode      não instalado/);
 });
+
+test('aprovação de outro projeto mostra a pasta, com (sem isolamento)', async () => {
+  const { press, shot } = await setup();
+  await press('a');
+  assert.match(text(shot()), /pasta    \/home\/ana\/dev\/site \(sem isolamento\)/);
+  await press('j', 'j');
+  assert.match(text(shot()), /pasta    \.zagent\/worktrees\/api +\n/);
+  assert.match(text(shot(110, 30)), /pasta    \/home\/ana\/dev\/zagent\/\.zagent\/worktrees\/api /);
+});

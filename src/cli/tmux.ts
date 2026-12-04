@@ -142,10 +142,10 @@ export class TmuxUi {
     for (const p of projects) {
       const t = this.tabs.get(p.id);
       if (!t) continue;
-      run += p.active;
+      run += p.running;
       pend += p.approvals;
       tmux('set-option', '-w', '-t', t.window, '@ztab', tabLabel(p.name, taken).replace(/#/g, '##'));
-      tmux('set-option', '-w', '-t', t.window, '@zrun', String(p.active));
+      tmux('set-option', '-w', '-t', t.window, '@zrun', String(p.running));
       tmux('set-option', '-w', '-t', t.window, '@zpend', String(p.approvals));
     }
     if (this.agentsWindow) {

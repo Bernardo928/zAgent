@@ -13,6 +13,8 @@ export interface ProjectView {
   agents: number;
   /** Preparando, na fila, esperando ou rodando. */
   active: number;
+  /** Só os rodando (o `▸N` das abas e da tela de projetos). */
+  running: number;
   /** Aprovações pendentes dos agentes deste projeto. */
   approvals: number;
 }
@@ -27,6 +29,9 @@ export interface ApprovalView {
   shown: string;
   level: 'dangerous' | 'catastrophic';
   reasons: string[];
+  /** Pasta onde o comando vai rodar (worktree do agente, ou o projeto quando sem isolamento). */
+  cwd: string;
+  isolated: boolean;
   reviewer?: { verdict: 'APROVA' | 'RECUSA' | 'DUVIDA'; motivo: string };
   createdAt: number;
   expiresAt: number;

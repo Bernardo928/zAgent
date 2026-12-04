@@ -157,6 +157,7 @@ export class Hub implements HubApi {
       readOnly: p.readOnly,
       agents: agents.length,
       active: agents.filter((a) => isActive(a.status)).length,
+      running: agents.filter((a) => a.status === 'running').length,
       approvals: (this.opts.approvals?.pending() ?? []).filter((x) => x.projectId === p.id).length,
     };
   }
