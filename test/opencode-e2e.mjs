@@ -2,10 +2,20 @@
 // Roda `zagent monitor --workers opencode` no tmux e abre 2 agentes pelo MCP.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { execSync, spawn } from 'node:child_process';
+import { execSync, spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+
+const opencodeBin = process.env.ZAGENT_OPENCODE_BIN || 'opencode';
+if (spawnSync(opencodeBin, ['--version'], { stdio: 'ignore', shell: process.platform === 'win32' }).status !== 0) {
+  console.log('PULADO: opencode não instalado (npm install -g opencode-ai).');
+  process.exit(77);
+}
+if (spawnSync('tmux', ['-V']).status !== 0) {
+  console.log('PULADO: tmux não instalado.');
+  process.exit(77);
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const fake = spawn(process.execPath, [resolve('test/fake-openai.mjs')], { stdio: ['ignore', 'pipe', 'inherit'] });

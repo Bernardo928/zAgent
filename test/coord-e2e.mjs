@@ -2,10 +2,15 @@
 // Usa o claude falso (scripts/fake-claude.mjs), que escreve arquivos e usa o quadro pelo MCP de verdade.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { execSync } from 'node:child_process';
+import { execSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+
+if (spawnSync('tmux', ['-V']).status !== 0) {
+  console.log('PULADO: tmux não instalado.');
+  process.exit(77);
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failures = 0;
