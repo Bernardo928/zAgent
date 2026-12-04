@@ -77,11 +77,12 @@ try {
   check(/api\s+(CONCLUÍDO|PRONTO)/.test(t), 'api pronto');
   check(/front\s+(CONCLUÍDO|PRONTO)/.test(t), 'front pronto');
   check(/migracao\s+(FALHOU|ERRO)/.test(t), 'migracao com erro');
-  check(t.includes('bloq.'), 'comando negado aparece como bloqueado');
   check(!readdirSync(run).some((f) => f.startsWith('worker-')), 'arquivos dos agentes apagados no fim');
 
   execSync(`tmux send-keys -t ${S} Enter`);
   check(await until(() => /pasta:? +.*\.zagent\/worktrees\/api-/.test(screen()), 3000), 'enter abre o card com a pasta do worktree');
+  // O card compacto mostra só a última linha; o detalhe mostra o feed com o comando negado.
+  check(/bloq/i.test(cap('cli-detalhe')), 'comando negado aparece como bloqueado no detalhe');
   await client.close().catch(() => {});
 
   // `zagent claude` (agente principal = claude falso): quando ele sai, avisa o monitor pelo MCP e tudo fecha.

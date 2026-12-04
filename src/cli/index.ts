@@ -17,7 +17,8 @@ import { liveAgentBranches } from '../core/store/projectStore';
 import type { WorkerAgent, WorkerPermission } from '../core/types';
 import { secureDir, writeSecret } from '../core/util/secret';
 import { runIntro, runOutro, type MainAgent } from './intro';
-import { Monitor } from './monitor';
+import { runMonitor, runSettings, type RunOptions } from './monitor/index';
+import type { HubApi } from '../core/hub/api';
 import { q, tmux, tmuxVersion, TmuxUi } from './tmux';
 import { detectColorLevel } from './tui/color';
 
@@ -323,7 +324,8 @@ async function runHub(p: Parsed): Promise<void> {
     }, 200);
   };
   h.hub.subscribe((ev) => {
-    if (ev.t === 'projects' || ev.t === 'approvals' || ev.t === 'agent') refresh();
+    if (ev.t === 'settings') ui.setTheme(ev.settings.ui.theme);
+    if (ev.t === 'projects' || ev.t === 'approvals' || ev.t === 'agent' || ev.t === 'settings') refresh();
   });
   process.on('SIGHUP', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
@@ -401,55 +403,73 @@ async function runAttach(p: Parsed, agent: MainAgent): Promise<void> {
   if (!api) die('Nenhum zAgent rodando. Abra outro terminal e rode `zagent monitor` primeiro (ou só `zagent`, com tmux).');
   const v = await api.openProject(p.cwd);
   const code = await runMainAgent(api, v.id, agent, p.extra, await mainGuard(api, v.id));
-  if (!p.noIntro && process.stdout.isTTY) await runOutro();
+  if (!p.noIntro && process.stdout.isTTY) await runOutro({ theme: loadSettings(HOME).settings.ui.theme });
   process.exit(code);
 }
 
 // ------------------------------------------------------------------ zagent monitor
-async function runMonitor(p: Parsed): Promise<void> {
+/** Opções do monitor e das configurações (TUI nova, src/cli/monitor). */
+function tuiOptions(api: HubApi, p: Parsed, layout: 'wide' | 'narrow'): RunOptions {
+  const level = detectColorLevel();
+  const names = ['sem cor', '16', '256', 'truecolor'];
+  return {
+    layout,
+    onSwitchProject: (id) => selectProjectWindow(id),
+    integrate: async (pid) => void (await api.integrate(pid, { verify: true })),
+    agentInfo: async () => {
+      const out: Partial<Record<MainAgent, { version?: string; installed: boolean }>> = {};
+      for (const id of ['claude', 'opencode'] as const) {
+        const r = backend(id).resolve();
+        out[id] = { installed: !!r, version: r?.version };
+      }
+      return out;
+    },
+    sessionFlags: {
+      maxConcurrent: p.overrides.maxConcurrent !== undefined ? String(p.overrides.maxConcurrent) : undefined,
+      policy: p.overrides.permission,
+    },
+    settingsPath: join(HOME, 'settings.json'),
+    colorInfo: `${names[level]} (TERM=${process.env.TERM ?? '?'})`,
+  };
+}
+
+async function runMonitorCmd(p: Parsed): Promise<void> {
   if (!process.stdout.isTTY) die('O monitor precisa de um terminal interativo.');
   const sock = process.env.ZAGENT_HUB_SOCK;
   if (sock && p.project) {
     // Monitor de uma aba: cliente do hub da sessão.
     const api = await RemoteHubApi.connect(sock).catch(() => die('O hub do zAgent não está rodando.'));
-    const view = (await api.projects()).find((x) => x.id === p.project);
-    if (!view) die('Projeto não está aberto no hub.');
-    let monitor: Monitor | null = null;
-    let leaving = false;
+    const layout = process.env.ZAGENT_LAYOUT === 'narrow' ? 'narrow' : 'wide';
     const leave = () => {
-      if (leaving) return;
-      leaving = true;
-      monitor?.close();
       api.close();
       process.exit(0);
     };
-    monitor = new Monitor(api, view.id, view.path, async (pid) => {
-      // q: fecha o projeto em foco (os agentes dele ficam interrompidos). Sobrou projeto (aba Agentes)? Mostra outro.
-      await api.closeProject(pid).catch(() => {});
-      const rest = await api.projects().catch(() => []);
-      if (rest.length && process.env.ZAGENT_LAYOUT === 'narrow') await monitor!.switchProject(1);
-      else leave();
-    });
     process.on('SIGHUP', leave);
     process.on('SIGTERM', leave);
-    monitor.start();
-    return;
+    let projectId: string | undefined = p.project;
+    for (;;) {
+      let focus = projectId!;
+      await runMonitor(api, { ...tuiOptions(api, p, layout), projectId, onQuit: (id) => (focus = id || focus) });
+      // q: fecha o projeto em foco (os agentes dele ficam interrompidos). Na aba Agentes, sobrou projeto? Mostra outro.
+      await api.closeProject(focus).catch(() => {});
+      const rest = await api.projects().catch(() => []);
+      if (!rest.length || layout !== 'narrow') return leave();
+      projectId = rest[0].id;
+    }
   }
 
   // Sem tmux (ou Windows): hub e monitor no mesmo processo.
-  let monitor: Monitor | null = null;
   let exiting = false;
   let host: Awaited<ReturnType<typeof hostHub>> | undefined;
+  const extraFiles: string[] = [];
   const shutdown = () => {
     if (exiting) return;
     exiting = true;
-    monitor?.close();
     void (host?.close() ?? Promise.resolve()).finally(() => {
       for (const f of extraFiles) rmSync(f, { force: true });
       setTimeout(() => process.exit(0), 300);
     });
   };
-  const extraFiles: string[] = [];
   host = await hostHub(p, { onEmpty: shutdown });
   const view = await host.hub.openProject(p.cwd);
   // Compatibilidade: arquivo com o MCP do agente principal (o `--ready-file` aponta para ele).
@@ -460,23 +480,36 @@ async function runMonitor(p: Parsed): Promise<void> {
   if (p.readyFile) writeSecret(p.readyFile, JSON.stringify({ ...host.info, workspace: view.path, projectId: view.id, mcpConfig }));
   process.on('SIGHUP', shutdown);
   process.on('SIGTERM', shutdown);
-  const agent = p.agent ?? host.hub.mainAgent;
-  monitor = new Monitor(host.hub, view.id, view.path, shutdown, p.hint ? `zagent ${agent}` : undefined);
-  monitor.start();
+  await runMonitor(host.hub, { ...tuiOptions(host.hub, p, 'wide'), projectId: view.id, onSwitchProject: undefined });
+  shutdown();
 }
 
 // ------------------------------------------------------------------ zagent (tmux) e zagent open
-/** Decide o agente principal: --agent, a tela de abertura ou o padrão das configurações. */
+/** Decide o agente principal: --agent, o portal ou o padrão das configurações. */
 async function chooseAgent(p: Parsed): Promise<MainAgent | null> {
   const loaded = loadSettings(HOME);
   const saved = loaded.settings.agents.defaultMain;
   if (p.agent) return p.agent;
   if (!process.stdout.isTTY || !process.stdin.isTTY) return saved;
   const available = { claude: !!backend('claude').resolve(), opencode: !!backend('opencode').resolve() };
-  const choice = await runIntro({ skipAnimation: p.noIntro || !loaded.settings.ui.intro, initial: saved, available });
-  if (choice && choice !== saved) {
+  // Antes do hub existir, as configurações do portal usam um hub sem projetos (só lê e grava o arquivo).
+  const local = new Hub({ home: HOME });
+  const choice = await runIntro({
+    skipAnimation: p.noIntro || !loaded.settings.ui.intro,
+    initial: saved,
+    available,
+    enabled: loaded.settings.agents.enabled,
+    theme: loaded.settings.ui.theme,
+    onTheme: async (theme) => {
+      const cur = (await local.getSettings()).settings;
+      await local.saveSettings({ ...cur, ui: { ...cur.ui, theme } });
+    },
+    onSettings: () => runSettings(local, tuiOptions(local, p, 'wide')),
+  });
+  const now = loadSettings(HOME).settings;
+  if (choice && choice !== now.agents.defaultMain) {
     try {
-      saveSettings({ ...loaded.settings, agents: { ...loaded.settings.agents, defaultMain: choice } }, HOME);
+      saveSettings({ ...now, agents: { ...now.agents, defaultMain: choice } }, HOME);
     } catch { /* segue sem gravar */ }
   }
   return choice;
@@ -515,7 +548,7 @@ async function runAll(p: Parsed): Promise<void> {
           : 'Dica: instale o tmux (brew install tmux / apt install tmux) para abrir tudo junto.\n'),
     );
     await new Promise((r) => setTimeout(r, 2500));
-    return runMonitor({ ...p, hint: true });
+    return runMonitorCmd(p);
   }
 
   secureDir(RUN);
@@ -555,7 +588,7 @@ async function runAll(p: Parsed): Promise<void> {
     if (tmux('has-session', '-t', session).status === 0) {
       process.stdout.write(`O zAgent continua rodando em segundo plano. Para voltar: tmux attach -t ${session}\n`);
     } else if (!p.noIntro) {
-      await runOutro();
+      await runOutro({ theme: loadSettings(HOME).settings.ui.theme });
     }
   }
 }
@@ -600,7 +633,7 @@ switch (p.cmd) {
     runClean(p).catch((e) => die(String((e as Error)?.message ?? e)));
     break;
   case 'monitor':
-    runMonitor(p).catch(fail);
+    runMonitorCmd(p).catch(fail);
     break;
   case 'claude':
   case 'opencode':

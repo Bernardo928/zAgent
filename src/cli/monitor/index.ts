@@ -11,6 +11,8 @@ export type { MonitorOptions } from './app';
 export { FakeHub } from './fakeHub';
 
 export interface RunOptions extends MonitorOptions {
+  /** Ao sair: o projeto em foco naquele momento (quem chamou fecha esse projeto). */
+  onQuit?: (projectId: string) => void;
   env?: NodeJS.ProcessEnv;
   input?: NodeJS.ReadStream;
   output?: NodeJS.WriteStream;
@@ -41,6 +43,7 @@ function run(api: HubApi, root: View, opts: RunOptions): Promise<'quit'> {
   return new Promise((resolve) => {
     const tick = setInterval(() => app.changed(), 1000);
     app.done = (r) => {
+      opts.onQuit?.(app.pid);
       clearInterval(tick);
       clearTimeout(pending);
       app.close();

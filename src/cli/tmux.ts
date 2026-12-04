@@ -124,6 +124,15 @@ export class TmuxUi {
     tmux('kill-session', '-t', this.o.session);
   }
 
+  /** Tema novo (Configurações → Aparência): repinta a sessão e as abas. */
+  setTheme(theme: string): void {
+    if (theme === this.o.theme || !this.created) return void (this.o.theme = theme);
+    this.o.theme = theme;
+    this.style();
+    for (const t of this.tabs.values()) this.windowFormat(t.window);
+    if (this.agentsWindow) this.windowFormat(this.agentsWindow);
+  }
+
   /** Contadores das abas (@ztab, @zrun, @zpend) e o status-right com as aprovações. */
   refresh(projects: ProjectView[], approvals: ApprovalView[]): void {
     if (!this.created) return;
@@ -178,19 +187,17 @@ export class TmuxUi {
   private style(): void {
     const s = this.o.session;
     const c = tmuxColors(getTheme(this.o.theme), this.o.level);
-    // `surface` entra no tema pelo C2 (design 2.8); até lá, o fundo do tema.
-    const surface = (c as Record<string, string>).surface ?? c.bg;
     const set = (...a: string[]) => tmux('set-option', '-t', s, ...a);
     const lv = this.o.level;
     set('mouse', 'on');
-    set('status-style', lv >= 2 ? `bg=${surface},fg=${c.muted}` : 'bg=default,fg=default');
+    set('status-style', lv >= 2 ? `bg=${c.surface},fg=${c.muted}` : 'bg=default,fg=default');
     const word = this.o.narrow ? 'z' : 'zAgent';
     set('status-left', lv ? ` #[fg=${c.accent},bold]${word}#[default] ` : ` #[bold]${word}#[default] `);
     set('window-status-current-style', lv >= 2 ? `fg=${c.fg},bg=${c.selection},bold` : 'reverse,bold');
     set('window-status-bell-style', lv >= 2 ? `fg=${c.bg},bg=${c.warn},bold` : lv ? 'fg=brightyellow,bold,underscore' : 'bold,underscore');
     set('pane-border-style', lv >= 2 ? `fg=${c.border}` : lv ? 'fg=brightblack' : 'default');
     set('pane-active-border-style', lv ? `fg=${c.accent}` : 'bold');
-    set('message-style', lv >= 2 ? `bg=${surface},fg=${c.fg}` : 'reverse');
+    set('message-style', lv >= 2 ? `bg=${c.surface},fg=${c.fg}` : 'reverse');
     set('mode-style', lv >= 2 ? `bg=${c.selection},fg=${c.fg}` : 'reverse');
     set('pane-border-status', 'top');
     const active = lv ? `#[fg=${c.accent}#,bold]` : '#[bold]';

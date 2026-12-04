@@ -2,7 +2,6 @@
 // O filtro em si (sanitize) tem os testes dele em sanitize.test.ts; aqui só o ponto único do zAgent.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { toolTag } from '../../src/cli/monitor';
 import { cleanForTerminal } from '../../src/core/util/text';
 
 test('cleanForTerminal tira escapes, controles e bidi; mantém texto, acentos e quebras de linha', () => {
@@ -15,13 +14,4 @@ test('cleanForTerminal tira escapes, controles e bidi; mantém texto, acentos e 
   assert.equal(cleanForTerminal('a\x9b2Jb\x07\x00'), 'ab'); // CSI de 8 bits e controles
   assert.equal(cleanForTerminal('seguro\rrm -rf ~'), 'seguro\nrm -rf ~'); // \r não esconde o começo da linha
   assert.equal(cleanForTerminal('rm -rf ‮/ ⁦x'), 'rm -rf / x'); // bidi
-});
-
-test('toolTag: nome curto de cada ferramenta, sem cortar o começo', () => {
-  assert.equal(toolTag('MultiEdit'), '  Edit');
-  assert.equal(toolTag('Bash'), '  Bash');
-  assert.equal(toolTag('mcp__zagent__board_post'), '   MCP');
-  assert.equal(toolTag('FerramentaNova'), 'Ferram');
-  assert.equal(toolTag('ツール'), 'ツール'); // 3 caracteres largos = 6 colunas
-  assert.equal(toolTag(undefined), '      ');
 });
