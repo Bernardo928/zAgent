@@ -315,9 +315,23 @@ function buildAgentServer(orch: Orchestrator, name: string): McpServer {
   return server;
 }
 
-export async function startMcpServer(orch: Orchestrator, opts: McpOptions = {}): Promise<McpHandle> {
-  const token = randomBytes(24).toString('hex');
-  const log = opts.log ?? ((msg: string) => process.stderr.write(msg + '\n'));
+/** Um projeto servido pelo host MCP: o orquestrador, o token do agente principal e as opções. */
+export interface McpProject {
+  orch: Orchestrator;
+  token: string;
+  opts: McpOptions;
+}
+
+export interface McpHost {
+  port: number;
+  close(): void;
+}
+
+/**
+ * Host HTTP do MCP (só 127.0.0.1). `lookup(null)` = rotas sem prefixo (/mcp, /agent/<id>, /control/shutdown);
+ * `lookup(<id>)` = rotas do projeto /p/<id>/… (hub com vários projetos, cada um com token próprio).
+ */
+export async function startMcpHost(lookup: (projectId: string | null) => McpProject | undefined, log: (msg: string) => void): Promise<McpHost> {
   let port = 0;
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -328,7 +342,15 @@ export async function startMcpServer(orch: Orchestrator, opts: McpOptions = {}):
       res.writeHead(403).end('forbidden');
       return;
     }
-    const url = req.url ?? '';
+    let url = req.url ?? '';
+    const pm = /^\/p\/([a-z0-9-]{1,64})(\/.*)$/.exec(url);
+    const project = lookup(pm ? pm[1] : null);
+    if (!project) {
+      res.writeHead(404).end();
+      return;
+    }
+    if (pm) url = pm[2];
+    const { orch, token, opts } = project;
     const auth = String(req.headers.authorization ?? '');
     // /agent/<id>: endpoint de um agente paralelo, com o token só dele (não abre agentes, só o quadro).
     const agentMatch = /^\/agent\/([a-z0-9]+)/.exec(url);
@@ -405,6 +427,16 @@ export async function startMcpServer(orch: Orchestrator, opts: McpOptions = {}):
 
   await new Promise<void>((r) => http.listen(Number(process.env.ZAGENT_MCP_PORT) || 0, '127.0.0.1', r));
   port = (http.address() as AddressInfo).port;
-  orch.setMcpBase(`http://127.0.0.1:${port}/mcp`);
-  return { url: `http://127.0.0.1:${port}/mcp`, token, close: () => http.close() };
+  return { port, close: () => http.close() };
+}
+
+/** Um projeto só (desktop e monitor sem hub): rotas sem prefixo. */
+export async function startMcpServer(orch: Orchestrator, opts: McpOptions = {}): Promise<McpHandle> {
+  const token = randomBytes(24).toString('hex');
+  const log = opts.log ?? ((msg: string) => process.stderr.write(msg + '\n'));
+  const project: McpProject = { orch, token, opts };
+  const host = await startMcpHost((id) => (id === null ? project : undefined), log);
+  const url = `http://127.0.0.1:${host.port}/mcp`;
+  orch.setMcpBase(url);
+  return { url, token, close: host.close };
 }

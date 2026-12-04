@@ -719,10 +719,6 @@ export class Orchestrator {
   private async finish(rt: AgentRuntime, status: AgentSnapshot['status'], text: string): Promise<void> {
     if (TERMINAL.has(rt.snap.status) && !REOPEN.has(rt.snap.status)) return;
     if (rt.settled && REOPEN.has(rt.snap.status)) return; // já finalizado
-    if (rt.slot) {
-      rt.slot = false;
-      this.gate?.release();
-    }
     rt.snap.status = status;
     rt.snap.endedAt = Date.now();
     if (status === 'done') {
@@ -740,6 +736,11 @@ export class Orchestrator {
     await this.computeDiff(rt);
     rt.settled = true;
     this.flush(rt);
+    if (rt.slot) {
+      // Vaga global devolvida só depois do commit automático e do diff (o card já mostra o fim).
+      rt.slot = false;
+      this.gate?.release();
+    }
     const waiters = rt.waiters.splice(0);
     waiters.forEach((w) => w());
     this.pump();
