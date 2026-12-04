@@ -3,6 +3,7 @@
 //   estreito: uma janela Trabalho·<proj> por projeto (principal em cima, shell embaixo) + uma janela Agentes, a última
 import { spawnSync } from 'node:child_process';
 import type { ApprovalView, ProjectView } from '../core/hub/api';
+import { sanitize } from '../core/util/sanitize';
 import { truncate, width } from '../core/util/width';
 import type { ColorLevel } from './tui/color';
 import { getTheme, tmuxColors } from './tui/theme';
@@ -20,6 +21,12 @@ export function tmuxVersion(): number | null {
 
 export const tmux = (...args: string[]) => spawnSync('tmux', ['-u', ...args], { encoding: 'utf8' });
 const out = (r: ReturnType<typeof tmux>) => r.stdout.trim();
+
+/** Nome de pasta numa linha só, sem escapes nem controles. */
+const oneLine = (s: string) => sanitize(s).replace(/\s+/g, ' ').trim() || '?';
+
+/** Texto vindo do projeto (nome da pasta) para o tmux: filtrado e com `#` escapado (formato do tmux). */
+export const tmuxText = (s: string) => oneLine(s).replace(/#/g, '##');
 
 /** Rótulo da aba: até 8 colunas; maior vira 7 colunas + "…". */
 export function tabLabel(name: string, taken: Set<string>): string {
@@ -72,7 +79,7 @@ export class TmuxUi {
     if (this.tabs.has(p.id)) return;
     const s = this.o.session;
     const first = !this.created;
-    const name = this.o.narrow ? `Trabalho·${p.name}` : p.name;
+    const name = tmuxText(this.o.narrow ? `Trabalho·${p.name}` : p.name);
     const firstCmd = this.o.narrow ? this.o.mainCmd(p) : this.o.monitorCmd(p);
     let window: string;
     if (first) {
@@ -104,7 +111,7 @@ export class TmuxUi {
       agentPane = out(tmux('split-window', '-h', '-b', '-d', '-P', '-F', '#{pane_id}', '-l', '58%', '-t', firstPane, '-c', p.path, this.o.mainCmd(p)));
       if (this.o.terminal) label(out(tmux('split-window', '-v', '-d', '-P', '-F', '#{pane_id}', '-l', '32%', '-t', agentPane, '-c', p.path, this.shell)), 'Terminal');
     }
-    label(agentPane, `${this.o.agentLabel} · ${p.name}`);
+    label(agentPane, tmuxText(`${this.o.agentLabel} · ${p.name}`));
     this.tabs.set(p.id, { window, agentPane });
     this.windowFormat(window);
     if (this.agentsWindow) this.windowFormat(this.agentsWindow);
@@ -144,7 +151,7 @@ export class TmuxUi {
       if (!t) continue;
       run += p.running;
       pend += p.approvals;
-      tmux('set-option', '-w', '-t', t.window, '@ztab', tabLabel(p.name, taken).replace(/#/g, '##'));
+      tmux('set-option', '-w', '-t', t.window, '@ztab', tmuxText(tabLabel(oneLine(p.name), taken)));
       tmux('set-option', '-w', '-t', t.window, '@zrun', String(p.running));
       tmux('set-option', '-w', '-t', t.window, '@zpend', String(p.approvals));
     }
