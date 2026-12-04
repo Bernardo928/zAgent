@@ -138,6 +138,9 @@ export class FakeHub implements HubApi {
   continueAgent(pid: string, id: string, msg: string) { return this.rec('continueAgent', [pid, id, msg], this.find(pid, id)); }
   resume(pid: string, id: string, msg?: string) { return this.rec('resume', [pid, id, msg], this.find(pid, id)); }
   archive(pid: string, id: string) { return this.rec('archive', [pid, id], undefined); }
+  integrate(pid: string, opts?: { verify?: boolean; instructions?: string }) {
+    return this.rec('integrate', [pid, opts], { branch: 'zagent/integracao', path: '', merged: [], conflicts: [], skipped: [] });
+  }
   diff(pid: string, id: string) { return this.rec('diff', [pid, id], { text: SAMPLE_DIFF, lines: 20, truncated: false, base: 'main', branch: this.find(pid, id).branch ?? '' }); }
   mergePreview(pid: string, id: string) { return this.rec('mergePreview', [pid, id], structuredClone(this.preview)); }
   merge(pid: string, id: string) { return this.rec('merge', [pid, id], this.mergeResult); }

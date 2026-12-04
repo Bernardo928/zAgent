@@ -42,14 +42,18 @@ export async function repoRoot(cwd: string): Promise<string | null> {
 }
 
 /** Cria `.zagent/worktrees/<dir>` numa branch nova `zagent/<dir>`, a partir do HEAD do projeto. */
-export async function createWorktree(top: string, dir: string): Promise<Workspace> {
-  const base = await git(['rev-parse', 'HEAD'], top);
+/** Mantém `.zagent/` (worktrees e histórico) fora do `git status` do projeto, pelo info/exclude. */
+export async function excludeZagent(top: string): Promise<void> {
   const commonDir = resolve(top, await git(['rev-parse', '--git-common-dir'], top));
-  // Mantém os worktrees fora do `git status` do projeto.
   const exclude = join(commonDir, 'info', 'exclude');
   mkdirSync(join(commonDir, 'info'), { recursive: true });
   const current = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
   if (!current.split(/\r?\n/).includes('.zagent/')) appendFileSync(exclude, `${current.endsWith('\n') || !current ? '' : '\n'}.zagent/\n`);
+}
+
+export async function createWorktree(top: string, dir: string): Promise<Workspace> {
+  const base = await git(['rev-parse', 'HEAD'], top);
+  await excludeZagent(top);
 
   const branch = `zagent/${dir}`;
   const path = join(top, '.zagent', 'worktrees', dir);

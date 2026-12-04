@@ -7,7 +7,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { backend as registry } from '../backends/registry';
-import type { AgentBackend, AgentRef, ExecutionTarget, NEvent, Workspace, WorkerCtx } from '../backends/types';
+import type { AgentBackend, AgentRef, ExecutionTarget, GuardHook, NEvent, Workspace, WorkerCtx } from '../backends/types';
 import { TerminalTarget } from '../exec/terminal';
 import type { AgentEvent, AgentSnapshot, AgentStatus, BoardMessage, FeedItem, IntegrationResult, Settings, WorkerPermission } from '../types';
 import { secureDir, tokenEquals } from '../util/secret';
@@ -42,6 +42,8 @@ interface AgentRuntime {
   afterIds: string[];
   /** Já juntou as branches das dependências (só na primeira execução). */
   afterPrepared?: boolean;
+  /** Ocupa uma vaga do limite global (gate). */
+  slot?: boolean;
   /**
    * Terminou E já fez o commit automático e o diff. Só então a próxima etapa pode começar,
    * a integração pode juntar a branch e o wait_agents pode responder.
@@ -61,7 +63,9 @@ export interface SpawnRequest {
   role?: 'reviewer';
 }
 
-const TERMINAL = new Set<AgentStatus>(['done', 'failed', 'stopped', 'skipped']);
+const TERMINAL = new Set<AgentStatus>(['done', 'failed', 'stopped', 'skipped', 'interrupted']);
+/** Status em que finish() ainda aceita trocar (parado/interrompido: o processo ainda pode estar saindo). */
+const REOPEN = new Set<AgentStatus>(['stopped', 'interrupted']);
 const settled = (rt: { snap: { status: AgentStatus }; settled?: boolean }) => TERMINAL.has(rt.snap.status) && rt.settled === true;
 
 /** Motivo de não ter criado o worktree, com a saída mais comum explicada. */
@@ -77,6 +81,26 @@ function worktreeError(e: unknown): string {
 export interface OrchestratorDeps {
   target?: ExecutionTarget;
   backend?: (id: string) => AgentBackend;
+  /**
+   * Guarda de comandos (fornecida pela guarda, fase 2): chamada ao montar o WorkerCtx quando os comandos
+   * do agente estão em modo guardado. undefined = sem hook.
+   */
+  guardHook?: (agent: AgentRef, ws: Workspace | null) => GuardHook | undefined;
+  /** Histórico (ProjectStore): cards, feed, quadro e integrações gravados no projeto. */
+  store?: HistorySink;
+  /**
+   * Limite global (hub): o orquestrador pede uma vaga antes de iniciar um agente e devolve ao terminar.
+   * Sem gate, vale só o maxConcurrent das configurações.
+   */
+  gate?: { tryAcquire(): boolean; release(): void };
+}
+
+/** O que o orquestrador grava no histórico. */
+export interface HistorySink {
+  saveAgent(rec: { snap: AgentSnapshot; baseRef?: string }): void;
+  appendFeed(agentId: string, items: FeedItem[]): void;
+  appendBoard(msg: BoardMessage): void;
+  appendIntegration(r: IntegrationResult): void;
 }
 
 export class Orchestrator {
@@ -89,6 +113,9 @@ export class Orchestrator {
 
   private target: ExecutionTarget;
   private backendOf: (id: string) => AgentBackend;
+  private guardHookOf?: OrchestratorDeps['guardHook'];
+  private store?: HistorySink;
+  private gate?: OrchestratorDeps['gate'];
 
   constructor(
     private settings: () => Settings,
@@ -98,6 +125,90 @@ export class Orchestrator {
   ) {
     this.target = deps.target ?? new TerminalTarget();
     this.backendOf = deps.backend ?? registry;
+    this.guardHookOf = deps.guardHook;
+    this.store = deps.store;
+    this.gate = deps.gate;
+  }
+
+  /**
+   * Recoloca os cards do histórico (já convertidos para "interrupted" quem estava ativo).
+   * Os nomes continuam únicos; o quadro volta inteiro.
+   */
+  restore(records: Array<{ snap: AgentSnapshot; baseRef?: string; feed?: FeedItem[] }>, board: BoardMessage[] = []): void {
+    for (const r of records) {
+      if (this.agents.has(r.snap.id)) continue;
+      const feed = (r.feed ?? []).slice(-FEED_LIMIT);
+      const rt: AgentRuntime = {
+        snap: { ...r.snap },
+        feed,
+        seq: feed.length ? feed[feed.length - 1].seq : 0,
+        pending: [],
+        waiters: [],
+        token: randomUUID().replace(/-/g, ''),
+        boardCursor: Infinity,
+        afterIds: [],
+        afterPrepared: true,
+        baseRef: r.baseRef,
+        settled: true,
+      };
+      this.agents.set(rt.snap.id, rt);
+      this.order.push(rt.snap.id);
+    }
+    this.board = board.slice(-BOARD_LIMIT);
+    this.boardSeq = Math.max(this.boardSeq, ...this.board.map((m) => m.seq), 0);
+    this.mainBoardCursor = this.boardSeq;
+    for (const rt of this.agents.values()) if (rt.boardCursor === Infinity) rt.boardCursor = this.boardSeq;
+  }
+
+  /** Retoma um agente interrompido (ou terminado) pela sessão da CLI; sem sessão, refaz a tarefa. */
+  resume(id: string, message?: string): AgentSnapshot {
+    const rt = this.get(id);
+    if (!rt) throw new Error(`Agente "${id}" não existe.`);
+    if (rt.snap.sessionId) {
+      return this.continueAgent(id, message?.trim() || 'O zAgent foi fechado no meio da sua tarefa. Continue de onde parou e termine.');
+    }
+    return this.continueAgent(id, message?.trim() ? `${rt.snap.task}\n\n${message.trim()}` : rt.snap.task, false);
+  }
+
+  /** Esconde o card (fica no histórico). O worktree e a branch continuam até a limpeza. */
+  archive(id: string): void {
+    const rt = this.get(id);
+    if (!rt) throw new Error(`Agente "${id}" não existe.`);
+    if (!TERMINAL.has(rt.snap.status)) throw new Error('Pare o agente antes de arquivar o card.');
+    rt.snap.archived = true;
+    this.flush(rt);
+  }
+
+  /** Fechando o projeto (ou o zAgent): os ativos param e ficam "interrompidos", retomáveis. */
+  interruptAll(): void {
+    for (const id of this.order) {
+      const rt = this.agents.get(id)!;
+      if (TERMINAL.has(rt.snap.status)) continue;
+      const proc = rt.proc;
+      rt.snap.status = 'interrupted';
+      if (proc) this.target.stop(proc, this.ref(rt));
+      else void this.finish(rt, 'interrupted', 'Interrompido: o projeto foi fechado.');
+    }
+  }
+
+  /** Há vaga (limite global): tenta iniciar os da fila. */
+  kick(): void {
+    this.pump();
+  }
+
+  /** Caminhos necessários para diff/merge/limpeza de um agente. */
+  workspaceOf(id: string): { snap: AgentSnapshot; baseRef?: string } | undefined {
+    const rt = this.get(id);
+    return rt && { snap: rt.snap, baseRef: rt.baseRef };
+  }
+
+  /** Tira o card de vez (depois de apagar worktree e branch). */
+  forget(id: string): void {
+    const rt = this.get(id);
+    if (!rt) return;
+    if (!TERMINAL.has(rt.snap.status)) throw new Error('Pare o agente antes de apagá-lo.');
+    this.agents.delete(rt.snap.id);
+    this.order = this.order.filter((x) => x !== rt.snap.id);
   }
 
   list(): AgentSnapshot[] {
@@ -129,6 +240,7 @@ export class Orchestrator {
     if (target !== 'todos' && target !== 'principal' && !this.get(target)) throw new Error(`Não existe agente "${target}".`);
     const msg: BoardMessage = { seq: ++this.boardSeq, at: Date.now(), from, to: target, text: text.trim() };
     this.board.push(msg);
+    this.store?.appendBoard(msg);
     if (this.board.length > BOARD_LIMIT) this.board.splice(0, this.board.length - BOARD_LIMIT);
     for (const rt of this.agents.values()) {
       if (rt.snap.name === from) this.push(rt, 'message', `→ ${target}: ${msg.text}`);
@@ -269,16 +381,17 @@ export class Orchestrator {
   }
 
   /** Manda uma nova mensagem para um agente que já terminou (retoma a mesma sessão). */
-  continueAgent(id: string, message: string): AgentSnapshot {
+  continueAgent(id: string, message: string, sameSession = true): AgentSnapshot {
     const rt = this.get(id);
     if (!rt) throw new Error(`Agente "${id}" não existe.`);
     if (!TERMINAL.has(rt.snap.status)) throw new Error(`Agente "${rt.snap.name}" ainda está ${rt.snap.status}.`);
     rt.snap.status = 'queued';
     rt.snap.activity = 'Na fila';
+    rt.snap.archived = undefined;
     rt.snap.result = undefined;
     rt.snap.error = undefined;
     rt.snap.endedAt = undefined;
-    rt.queuedPrompt = { text: message, resume: !!rt.snap.sessionId };
+    rt.queuedPrompt = { text: message, resume: sameSession && !!rt.snap.sessionId };
     this.push(rt, 'system', `Nova mensagem: ${message}`);
     this.flush(rt);
     this.pump();
@@ -309,7 +422,7 @@ export class Orchestrator {
 
   /** Ao fechar o zAgent: para os agentes e apaga os arquivos com token deles. */
   shutdown(): void {
-    this.stopAll();
+    this.interruptAll();
     for (const rt of this.agents.values()) this.target.dispose(this.ref(rt));
   }
 
@@ -378,7 +491,12 @@ export class Orchestrator {
     for (const id of this.order) {
       if (this.running() >= max) return;
       const rt = this.agents.get(id)!;
-      if (rt.snap.status === 'queued' && rt.queuedPrompt) void this.start(rt);
+      if (rt.snap.status !== 'queued' || !rt.queuedPrompt) continue;
+      if (this.gate) {
+        if (!this.gate.tryAcquire()) return;
+        rt.slot = true;
+      }
+      void this.start(rt);
     }
   }
 
@@ -447,6 +565,7 @@ export class Orchestrator {
     }
 
     const result: IntegrationResult = { branch, path, merged, conflicts, skipped };
+    this.store?.appendIntegration(result);
     if (opts.verify ?? true) {
       const rev = await this.spawn({
         name: 'revisor',
@@ -505,6 +624,7 @@ export class Orchestrator {
     try {
       backend = this.backendOf(rt.snap.backend);
       secureDir(this.settingsDir);
+      const commands = COMMANDS[cfg.workerPermission] ?? 'guarded';
       const launch = backend.workerCommand({
         agent: ref,
         prompt: text,
@@ -512,9 +632,10 @@ export class Orchestrator {
         cwd: rt.snap.cwd,
         model: cfg.workerModel || undefined,
         systemPrompt: WORKER_PROMPT,
-        commands: COMMANDS[cfg.workerPermission] ?? 'guarded',
+        commands,
         exec: this.target.kind,
         mcp: this.workerMcp(rt) ?? undefined,
+        guardHook: commands === 'guarded' ? this.guardHookOf?.(ref, rt.snap.isolated ? this.workspace(rt) : null) : undefined,
         runDir: this.settingsDir,
       });
       // Modelo do card até a CLI informar o real (o OpenCode não informa): o pedido, ou o padrão da CLI.
@@ -554,6 +675,7 @@ export class Orchestrator {
       rt.proc = undefined;
       // Parado por você: o "final" da CLI (se vier) não conta.
       if (rt.snap.status === 'stopped') return this.finish(rt, 'stopped', 'Parado por você.');
+      if (rt.snap.status === 'interrupted') return this.finish(rt, 'interrupted', 'Interrompido: o projeto foi fechado.');
       apply(parser.end(code, errTail));
     });
     this.flush(rt);
@@ -595,7 +717,8 @@ export class Orchestrator {
   }
 
   private async finish(rt: AgentRuntime, status: AgentSnapshot['status'], text: string): Promise<void> {
-    if (TERMINAL.has(rt.snap.status) && rt.snap.status !== 'stopped') return;
+    if (TERMINAL.has(rt.snap.status) && !REOPEN.has(rt.snap.status)) return;
+    if (rt.settled && REOPEN.has(rt.snap.status)) return; // já finalizado
     rt.snap.status = status;
     rt.snap.endedAt = Date.now();
     if (status === 'done') {
@@ -604,7 +727,7 @@ export class Orchestrator {
       this.push(rt, 'result', text || '(sem resumo)');
     } else {
       rt.snap.error = text;
-      rt.snap.activity = status === 'stopped' ? 'Parado' : status === 'skipped' ? 'Pulado' : 'Falhou';
+      rt.snap.activity = status === 'stopped' ? 'Parado' : status === 'skipped' ? 'Pulado' : status === 'interrupted' ? 'Interrompido; r retoma' : 'Falhou';
       this.push(rt, status === 'failed' ? 'tool_error' : 'system', text);
     }
     if (rt.proc && rt.snap.status !== 'running') this.target.stop(rt.proc, this.ref(rt));
@@ -613,6 +736,11 @@ export class Orchestrator {
     await this.computeDiff(rt);
     rt.settled = true;
     this.flush(rt);
+    if (rt.slot) {
+      // Vaga global devolvida só depois do commit automático e do diff (o card já mostra o fim).
+      rt.slot = false;
+      this.gate?.release();
+    }
     const waiters = rt.waiters.splice(0);
     waiters.forEach((w) => w());
     this.pump();
@@ -641,6 +769,8 @@ export class Orchestrator {
     if (rt.flushTimer) clearTimeout(rt.flushTimer);
     rt.flushTimer = undefined;
     const feed = rt.pending.splice(0);
+    this.store?.saveAgent({ snap: rt.snap, baseRef: rt.baseRef });
+    this.store?.appendFeed(rt.snap.id, feed);
     this.emit({ agent: { ...rt.snap }, feed });
   }
 }

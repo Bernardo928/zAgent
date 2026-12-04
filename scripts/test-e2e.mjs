@@ -11,6 +11,7 @@ if (run(process.execPath, ['scripts/build.mjs']) !== 0) process.exit(1);
 const tests = [
   ['CLI no tmux', 'test/cli-e2e.mjs'],
   ['coordenação entre agentes', 'test/coord-e2e.mjs'],
+  ['hub: vários projetos, histórico, merge e limpeza', 'test/hub-e2e.mjs'],
   ['OpenCode', 'test/opencode-e2e.mjs'],
   ['desktop (Electron)', 'test/e2e.mjs'],
 ];

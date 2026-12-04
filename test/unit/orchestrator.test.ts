@@ -67,7 +67,7 @@ test('arquivos do agente: 0600 durante a execução, pasta 0700, apagados ao ter
   assert.deepEqual(readdirSync(run), []);
 });
 
-test('shutdown para os agentes e apaga os arquivos deles', async () => {
+test('shutdown interrompe os agentes e apaga os arquivos deles', async () => {
   const { orch, run } = setup({}, { backend: () => sleeper });
   const a = await orch.spawn({ name: 'lento', task: 'x', origin: 'user' });
   for (let i = 0; i < 50 && !readdirSync(run).length; i++) await new Promise((r) => setTimeout(r, 20));
@@ -75,7 +75,7 @@ test('shutdown para os agentes e apaga os arquivos deles', async () => {
   orch.shutdown();
   assert.deepEqual(readdirSync(run), []);
   const [fim] = await orch.waitFor([a.id], 10000);
-  assert.equal(fim.status, 'stopped');
+  assert.equal(fim.status, 'interrupted');
   assert.equal(existsSync(join(run, `worker-${a.id}.json`)), false);
 });
 
