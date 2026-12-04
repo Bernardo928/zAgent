@@ -37,9 +37,10 @@ process.stdin.on('end', async () => {
   if (/\bREAD\b/.test(task)) notes.push('quadro: ' + (await boardCall('board_read', {})));
   const ctx = [...prompt.matchAll(/Etapa anterior: (\S+)/g)].map((m) => m[1]);
   if (ctx.length) notes.push('CONTEXTO recebido de: ' + ctx.join(', '));
-  const sid = 'fake-' + Math.random().toString(16).slice(2, 10);
+  // Formato de UUID, como o claude real: o backend só aceita isso no --resume.
+  const sid = crypto.randomUUID();
   const slow = /lento/i.test(prompt) ? 3 : 1;
-  out({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-sonnet-5-5', cwd: process.cwd() });
+  out({ type: 'system', subtype: 'init', session_id: sid, model: 'modelo-falso', cwd: process.cwd() });
   const steps = [
     ['text', 'Vou ler a estrutura do projeto primeiro.'],
     ['Glob', { pattern: 'src/**/*.ts' }],

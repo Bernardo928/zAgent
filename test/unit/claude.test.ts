@@ -78,7 +78,7 @@ test('nunca --bare (desliga os hooks do --settings)', () => {
   const mcp = { url: 'http://127.0.0.1:9/mcp', headers: {} };
   const all = [
     claude.workerCommand(ctx),
-    claude.workerCommand({ ...ctx, commands: 'bypass', resumeId: 's' }),
+    claude.workerCommand({ ...ctx, commands: 'bypass', resumeId: '01234567-89ab-4cde-8f01-23456789abcd' }),
     claude.mainCommand!({ cwd: '/p', mcp, systemPrompt: 'P', extra: [], runDir: '/run', tag: '1' }),
     claude.oneshotCommand!({ prompt: 'x', cwd: '/p' }),
   ];
