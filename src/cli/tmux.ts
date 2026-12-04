@@ -190,6 +190,8 @@ export class TmuxUi {
     const set = (...a: string[]) => tmux('set-option', '-t', s, ...a);
     const lv = this.o.level;
     set('mouse', 'on');
+    // O formato da aba já tem um espaço de cada lado: entre abas ficam 2 (seção 6).
+    set('window-status-separator', '');
     set('status-style', lv >= 2 ? `bg=${c.surface},fg=${c.muted}` : 'bg=default,fg=default');
     const word = this.o.narrow ? 'z' : 'zAgent';
     set('status-left', lv ? ` #[fg=${c.accent},bold]${word}#[default] ` : ` #[bold]${word}#[default] `);

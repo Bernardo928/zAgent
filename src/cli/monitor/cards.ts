@@ -146,7 +146,7 @@ function badges(app: App, a: AgentSnapshot): Seg[] {
   return out;
 }
 
-const counts = (a: AgentSnapshot) => `${plural(a.toolCalls, 'ação', 'ações')}  ${fmtTok(a.tokensOut)}`;
+const counts = (a: AgentSnapshot) => [a.toolCalls ? plural(a.toolCalls, 'ação', 'ações') : '', a.tokensOut ? fmtTok(a.tokensOut) : ''].filter(Boolean).join('  ');
 
 /** Cabeça do card: compacta (< 72) ou larga, com fundo `selection` no escolhido. */
 export function cardHead(app: App, a: AgentSnapshot, W: number, selected: boolean): Line {
@@ -175,7 +175,7 @@ export function cardFoot(app: App, a: AgentSnapshot, W: number): Line {
   const [text, role] = footerText(app, a, wide);
   let right: Seg[] = [];
   if (wide) right = a.branch ? [seg(clean(a.branch), 'muted')] : [];
-  else if (a.status === 'running' && !app.approvals.some((x) => x.agentId === a.id) && !app.reviewing.some((x) => x.agentId === a.id)) right = a.toolCalls || a.tokensOut ? [seg(a.tokensOut ? counts(a) : plural(a.toolCalls, 'ação', 'ações'), 'muted')] : [];
+  else if (a.status === 'running' && !app.approvals.some((x) => x.agentId === a.id) && !app.reviewing.some((x) => x.agentId === a.id)) right = a.toolCalls || a.tokensOut ? [seg(counts(a), 'muted')] : [];
   else if ((a.status === 'done' || a.status === 'failed') && a.costUsd > 0 && !app.merged.has(a.id)) right = [seg(fmtCost(a.costUsd), 'muted')];
   const l = spread([seg('  │ ', 'muted'), seg(text, role)], right, W - 1);
   return line([...l.segs, seg(' ')]);
