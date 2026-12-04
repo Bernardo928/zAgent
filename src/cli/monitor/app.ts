@@ -230,7 +230,8 @@ export class App {
 
   /** Último minuto de uma aprovação: o sino toca uma vez. */
   private checkBell() {
-    for (const a of this.approvals)
+    // No layout largo cada monitor é de um projeto: só toca pelos pedidos dele. No estreito, a fila é global.
+    for (const a of this.approvals.filter((x) => !this.wide || x.projectId === this.pid))
       if (a.expiresAt - this.now() <= 60_000 && !this.bellFor.has(a.id)) {
         this.bellFor.add(a.id);
         this.bell = true;

@@ -2,7 +2,7 @@
 // As telas do git (diff, juntar, apagar, limpeza) ficam em ./git.ts; projetos em ./projects.ts.
 import { width, wrap } from '../../core/util/width';
 import { blank, line, seg, type Key, type Line, type Seg } from '../tui/screen';
-import { clean, fill, keyBar, para, plural, titleBar, type KeyPair } from '../tui/widgets';
+import { clean, fill, keyBar, para, plural, titleBar, windowed, type KeyPair } from '../tui/widgets';
 import { App, type View } from './app';
 
 export { DiffView, MergeView, RemoveView } from './git';
@@ -13,10 +13,12 @@ export { ProjectsView } from './projects';
  * Tela cheia: barra de título (`surface`) com o selo curto de aprovações (longo a partir de 80
  * colunas), corpo e barra de teclas (ou um flash). `right` troca o selo (ex.: `simulação`).
  */
-export function frame(app: App, W: number, H: number, title: Seg[], body: Line[], keys: KeyPair[], o: { right?: Seg[]; help?: boolean; bottom?: Line[] } = {}): Line[] {
+export function frame(app: App, W: number, H: number, title: Seg[], body: Line[], keys: KeyPair[], o: { right?: Seg[]; help?: boolean; bottom?: Line[]; top?: number } = {}): Line[] {
   const right = o.right ?? app.connBadge() ?? app.approvalBadge(W >= 80);
   const bottom = o.bottom ?? [keyBar(keys, W, { help: o.help, flash: app.flashNow })];
-  return [titleBar(title, right, W), ...fill(body, H - 1 - bottom.length), ...bottom];
+  const room = Math.max(0, H - 1 - bottom.length);
+  // Corpo maior que a tela: nada some sem aviso (↑/↓ mais N).
+  return [titleBar(title, right, W), ...fill(windowed(body, o.top ?? 0, room).lines, room), ...bottom];
 }
 
 /** Título de tela: nome em `accent` e negrito, contexto em `fg`. */
@@ -82,8 +84,9 @@ export class HelpView implements View {
   }
   render(app: App, W: number, H: number): Line[] {
     const body = this.body(W);
-    this.top = Math.min(this.top, Math.max(0, body.length - (H - 2)));
-    return frame(app, W, H, [seg('Ajuda', 'accent', { bold: true }), seg('  ' + this.of)], body.slice(this.top), [['↑↓', 'rolar'], ['esc', 'fechar']], { help: false });
+    const win = windowed(body, this.top, H - 2);
+    this.top = win.top;
+    return frame(app, W, H, [seg('Ajuda', 'accent', { bold: true }), seg('  ' + this.of)], win.lines, [['↑↓', 'rolar'], ['esc', 'fechar']], { help: false });
   }
   key(app: App, k: Key) {
     if (k === '?' || k === 'esc' || k === 'q') return app.pop();
@@ -132,9 +135,10 @@ export class BoardView implements View {
       else body.push(line([seg(' ' + hh + '  ', 'muted'), seg(who, 'accent2')]), ...para(clean(m.text), W, 'fg', 8));
     }
     const room = H - 2;
-    this.top = Math.min(this.top, Math.max(0, body.length - room));
+    const win = windowed(body, this.top, room);
+    this.top = win.top;
     const keys: KeyPair[] = [['↑↓', 'rolar'], ...(W >= 80 ? [['PgUp PgDn', 'página'] as KeyPair] : []), ['g', 'início'], ['G', 'fim'], ['esc', 'voltar']];
-    return frame(app, W, H, t, body.slice(this.top), keys);
+    return frame(app, W, H, t, win.lines, keys);
   }
   key(app: App, k: Key) {
     if (k === 'esc' || k === 'q') return app.pop();

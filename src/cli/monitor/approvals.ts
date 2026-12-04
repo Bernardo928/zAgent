@@ -148,7 +148,8 @@ export class ApprovalsView implements View {
         body.push(...open, ...(q.length > 1 ? [blank()] : []));
       } else body.push(commandLines(shownCommand(a), W)[0]);
     }
-    return frame(app, W, H, t, body, [], { bottom });
+    // O pedido escolhido fica visível: a janela começa nele quando ele não cabe.
+    return frame(app, W, H, t, body, [], { bottom, top: this.focus - 1 > room - 4 ? this.focus - 1 : 0 });
   }
   private cut = 0;
 

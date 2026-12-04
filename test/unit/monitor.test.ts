@@ -400,3 +400,23 @@ test('aprovação de outro projeto mostra a pasta, com (sem isolamento)', async 
   assert.match(text(shot()), /pasta    \.zagent\/worktrees\/api +\n/);
   assert.match(text(shot(110, 30)), /pasta    \/home\/ana\/dev\/zagent\/\.zagent\/worktrees\/api /);
 });
+
+test('telas que rolam avisam o que ficou fora (↑/↓ mais N)', async () => {
+  const { press, shot } = await setup();
+  await press('?');
+  assert.match(text(shot(46, 20)), /↓ mais \d+ abaixo/);
+  await press('down', 'down', 'down');
+  assert.match(text(shot(46, 20)), /↑ mais \d+ acima/);
+  for (const W of [46, 60]) exact(shot(W, 20), W, 20, `ajuda ${W}`);
+});
+
+test('sino: no layout largo só pelos pedidos do projeto do monitor', async () => {
+  const hub = new FakeHub();
+  hub.pending = hub.pending.filter((a) => a.projectId === 'p2').map((a) => ({ ...a, expiresAt: T0 + 150_000 }));
+  const wide = await setup({ hub, layout: 'wide' });
+  wide.shot();
+  assert.equal(wide.app.bell, false);
+  const narrow = await setup({ hub, layout: 'narrow' });
+  narrow.shot();
+  assert.equal(narrow.app.bell, true);
+});

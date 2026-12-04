@@ -4,7 +4,7 @@ import { relative } from 'node:path';
 import type { AgentSnapshot } from '../../core/types';
 import { isActive } from '../../core/types';
 import { blank, line, seg, type Key, type Line } from '../tui/screen';
-import { clean, Confirm, fill, keyBar, kv, para, plural, TextField, type KeyPair } from '../tui/widgets';
+import { clean, Confirm, fill, keyBar, kv, para, plural, TextField, windowed, type KeyPair } from '../tui/widgets';
 import { App, type View } from './app';
 import { actionLines, agentLabel, cardFoot, cardFull, cardHead, header } from './cards';
 import { BoardView, CleanView, DiffView, MergeView, ProjectsView, RemoveView } from './views';
@@ -183,9 +183,10 @@ export class MainView implements View {
     ];
     const acts = actionLines(app, a, W, Infinity);
     const room = Math.max(1, h - top.length - 1);
-    this.scroll = Math.max(0, Math.min(this.scroll, acts.length - room));
+    const win = windowed(acts, this.scroll, room);
+    this.scroll = win.top;
     this.focus = 1;
-    return [...top, ...acts.slice(this.scroll, this.scroll + room), cardFoot(app, a, W)];
+    return [...top, ...win.lines, cardFoot(app, a, W)];
   }
 
   async key(app: App, k: Key): Promise<void> {

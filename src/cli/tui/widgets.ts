@@ -98,6 +98,22 @@ export function clip(lines: Line[], h: number): Line[] {
   return [...lines.slice(0, Math.max(0, h - 1)), line([seg(' '), seg(`↓ mais ${lines.length - h + 1} abaixo`, 'muted')])];
 }
 
+/**
+ * Janela de rolagem: `room` linhas a partir de `top`, com `↑ mais N acima` e `↓ mais N abaixo` quando
+ * há linhas fora (nada some sem aviso). Devolve as linhas e o `top` corrigido.
+ */
+export function windowed(lines: Line[], top: number, room: number): { lines: Line[]; top: number } {
+  if (lines.length <= room) return { lines, top: 0 };
+  const more = (t: string) => line([seg(' '), seg(t, 'muted')]);
+  top = Math.max(0, Math.min(top, lines.length - room + 1));
+  const up = top > 0;
+  let n = room - (up ? 1 : 0);
+  const down = top + n < lines.length;
+  if (down) n--;
+  const out = lines.slice(top, top + n);
+  return { lines: [...(up ? [more(`↑ mais ${top} acima`)] : []), ...out, ...(down ? [more(`↓ mais ${lines.length - top - n} abaixo`)] : [])], top };
+}
+
 /** Completa até `h` linhas com linhas vazias. */
 export function fill(lines: Line[], h: number, back?: Back): Line[] {
   const out = lines.slice(0, h);

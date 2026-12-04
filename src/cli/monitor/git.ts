@@ -4,7 +4,7 @@ import type { AgentSnapshot } from '../../core/types';
 import { sanitize } from '../../core/util/sanitize';
 import { wrap } from '../../core/util/width';
 import { blank, line, seg, spread, type Key, type Line, type Seg } from '../tui/screen';
-import { clean, Confirm, fmtInt, keyBar, para, plural, type KeyPair } from '../tui/widgets';
+import { clean, Confirm, fmtInt, keyBar, para, plural, windowed, type KeyPair } from '../tui/widgets';
 import { App, type View } from './app';
 import { MainView } from './main';
 import { frame, scrollKey, ttl } from './views';
@@ -117,11 +117,12 @@ export class DiffView implements View {
     this.starts = this.starts.map((s) => s + warn.length);
     if (r.truncated) body.push(...para(`! Diff cortado em ${fmtInt(r.lines)} linhas. Veja tudo com:`, W, 'warn'), ...para(`git diff ${clean(r.base)}...${clean(r.branch)}`, W, 'fg', 3));
     const room = H - 2;
-    this.top = Math.min(this.top, Math.max(0, body.length - room));
+    const win = windowed(body, this.top, room);
+    this.top = win.top;
     const fi = this.starts.filter((s) => s <= this.top).length || 1;
     const t = ttl('Diff', nm, plural(nFiles, 'arquivo', 'arquivos'), `+${fmtInt(add)} -${fmtInt(del)}`, `desde ${clean(r.base)}`, W >= 80 ? `arquivo ${fi} de ${this.files.length}` : '');
     const keys: KeyPair[] = [['↑↓', 'rolar'], ...(W >= 80 ? [['PgUp PgDn', 'página'], ['g G', 'início e fim']] as KeyPair[] : []), ['tab', 'arquivo'], ['M', 'juntar'], ['esc', 'voltar']];
-    return frame(app, W, H, t, body.slice(this.top), keys);
+    return frame(app, W, H, t, win.lines, keys);
   }
 
   key(app: App, k: Key) {
