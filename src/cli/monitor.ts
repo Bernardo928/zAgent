@@ -1,7 +1,8 @@
 // Monitor de agentes no terminal: hospeda o orquestrador + servidor MCP e desenha um card por agente.
 import { emitKeypressEvents } from 'node:readline';
 import type { Orchestrator } from '../core/orchestrator/orchestrator';
-import type { AgentEvent, AgentSnapshot, FeedItem } from '../core/types';
+import { isActive, type AgentEvent, type AgentSnapshot, type FeedItem } from '../core/types';
+import { cleanForTerminal } from '../core/util/text';
 
 // ------------------------------------------------------------------ ANSI
 const ESC = '\x1b[';
@@ -23,13 +24,26 @@ const C = {
 const HUES = [75, 215, 78, 177, 204, 221, 80, 209, 141, 114];
 
 const STATUS: Record<AgentSnapshot['status'], [string, (s: string) => string]> = {
+  preparing: ['PREPARANDO', C.queued],
   waiting: ['ESPERANDO', C.queued],
   queued: ['NA FILA', C.queued],
   running: ['RODANDO', C.running],
   done: ['CONCLUÍDO', C.done],
   failed: ['FALHOU', C.failed],
   stopped: ['PARADO', C.stopped],
+  skipped: ['PULADO', C.stopped],
 };
+
+/** Nome curto (até 6 colunas) de cada ferramenta no feed. Sem a tabela, "MultiEdit" virava "tiEdit". */
+const TOOL_TAG: Record<string, string> = {
+  MultiEdit: 'Edit',
+  NotebookEdit: 'Edit',
+  WebFetch: 'Web',
+  WebSearch: 'Web',
+  TodoWrite: 'Todo',
+  Task: 'Agente',
+};
+export const toolTag = (tool = ''): string => (tool.startsWith('mcp__') ? 'MCP' : TOOL_TAG[tool] ?? tool).slice(0, 6).padStart(6);
 
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
@@ -120,8 +134,9 @@ export class Monitor {
     private hint?: string,
   ) {}
 
-  /** Recebe os eventos do orquestrador. */
-  onEvent = (ev: AgentEvent): void => {
+  /** Recebe os eventos do orquestrador. Todo texto (do agente ou da tarefa) passa pelo filtro antes da tela. */
+  onEvent = (raw: AgentEvent): void => {
+    const ev: AgentEvent = JSON.parse(JSON.stringify(raw), (_k, v) => (typeof v === 'string' ? cleanForTerminal(v) : v));
     let card = this.cards.get(ev.agent.id);
     const prev = card?.snap.status;
     if (!card) {
@@ -308,8 +323,9 @@ export class Monitor {
   }
 
   private quit(force: boolean): void {
-    const running = [...this.cards.values()].filter((c) => c.snap.status === 'running' || c.snap.status === 'queued');
-    if (running.length && !force) {
+    // Conta também quem está esperando ou preparando: sair para todos eles.
+    const active = [...this.cards.values()].filter((c) => isActive(c.snap.status));
+    if (active.length && !force) {
       this.confirmQuit = true;
       return this.render();
     }
@@ -349,8 +365,10 @@ export class Monitor {
     const stats = [
       n('running') && C.running(`● ${n('running')} rodando`),
       n('queued') && C.queued(`● ${n('queued')} na fila`),
+      n('waiting') && C.queued(`● ${n('waiting')} esperando`),
       n('done') && C.done(`● ${n('done')} concluído${n('done') > 1 ? 's' : ''}`),
       n('failed') && C.failed(`● ${n('failed')} falhou`),
+      n('skipped') && C.stopped(`● ${n('skipped')} pulado${n('skipped') > 1 ? 's' : ''}`),
       cost > 0 && C.muted(fmtUsd(cost)),
     ].filter(Boolean);
     const left = `${C.accent(bold(' z '))} ${bold('Agentes')}  ${C.muted(this.workspace)}`;
@@ -361,7 +379,7 @@ export class Monitor {
 
   private footer(W: number): string {
     if (this.prompt) return bold(this.prompt.label) + this.prompt.value + '█';
-    if (this.confirmQuit) return C.warn(bold('Há agentes rodando. Parar todos e sair? (s/N)'));
+    if (this.confirmQuit) return C.warn(bold('Há agentes que não terminaram. Parar todos e sair? (s/N)'));
     if (this.notice) return C.accent(this.notice);
     const keys = this.expanded
       ? '↑↓ rolar · esc voltar · s parar · m mensagem · c merge'
@@ -427,7 +445,7 @@ export class Monitor {
     let body: string;
     switch (f.kind) {
       case 'tool':
-        tag = c256(card.hue)((f.tool ?? '').padStart(6).slice(-6));
+        tag = c256(card.hue)(toolTag(f.tool));
         body = C.text(text);
         break;
       case 'tool_error':
@@ -460,7 +478,7 @@ export class Monitor {
   private cardFoot(card: Card, W: number): string {
     const a = card.snap;
     const bar = c256(card.hue)('│') + ' ';
-    if (a.status === 'running' || a.status === 'queued') return `${bar}${C.running('▸')} ${C.muted(oneLine(a.activity))}`;
+    if (isActive(a.status)) return `${bar}${C.running('▸')} ${C.muted(oneLine(a.activity))}`;
     const info = a.diffStat ?? (a.status === 'done' ? 'concluído' : oneLine(a.error ?? ''));
     return `${bar}${C.muted('Δ')} ${a.status === 'failed' ? C.failed(info) : C.text(info)}`;
   }

@@ -1,7 +1,13 @@
 // Tipos compartilhados pelo núcleo (orquestrador, MCP), pela CLI e pelo app desktop.
 
-/** waiting = esperando outros agentes terminarem (dependências). */
-export type AgentStatus = 'waiting' | 'queued' | 'running' | 'done' | 'failed' | 'stopped';
+/**
+ * preparing = criando a pasta isolada do agente (worktree); waiting = esperando outros agentes terminarem
+ * (dependências); skipped = pulado porque uma etapa anterior não terminou com sucesso.
+ */
+export type AgentStatus = 'preparing' | 'waiting' | 'queued' | 'running' | 'done' | 'failed' | 'stopped' | 'skipped';
+
+/** Ainda não terminou: conta na confirmação de saída e no "ainda rodando" do wait_agents. */
+export const isActive = (s: AgentStatus): boolean => s === 'preparing' || s === 'waiting' || s === 'queued' || s === 'running';
 
 export type FeedKind = 'text' | 'tool' | 'tool_error' | 'system' | 'result' | 'stderr' | 'message';
 

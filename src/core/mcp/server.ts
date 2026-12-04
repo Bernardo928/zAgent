@@ -7,7 +7,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import type { Orchestrator } from '../orchestrator/orchestrator';
-import type { AgentSnapshot } from '../types';
+import { isActive, type AgentSnapshot } from '../types';
 import { tokenEquals } from '../util/secret';
 
 /** Maior corpo de requisição aceito (o resto recebe 413). */
@@ -50,7 +50,7 @@ function report(a: AgentSnapshot, full: boolean): string {
   ];
   if (a.diffStat) lines.push(`Mudanças: ${a.diffStat}`);
   if (a.costUsd) lines.push(`Custo: US$ ${a.costUsd.toFixed(4)} · ${a.turns} turnos · ${a.toolCalls} ferramentas`);
-  if (a.status === 'running' || a.status === 'queued' || a.status === 'waiting') lines.push(`Agora: ${a.activity}`);
+  if (isActive(a.status)) lines.push(`Agora: ${a.activity}`);
   if (a.result) lines.push('', full ? a.result : a.result.slice(0, 600));
   if (a.error) lines.push('', `Erro: ${a.error}`);
   return lines.join('\n');
@@ -189,9 +189,9 @@ function buildServer(orch: Orchestrator): McpServer {
     },
     async ({ ids, timeout_seconds }) => {
       const res = await orch.waitFor(ids, (timeout_seconds ?? 600) * 1000);
-      const pending = res.filter((a) => a.status === 'running' || a.status === 'queued' || a.status === 'waiting').length;
+      const pending = res.filter((a) => isActive(a.status)).length;
       return text(
-        (pending ? `${pending} agente(s) ainda rodando. Chame wait_agents de novo.\n\n` : 'Todos terminaram.\n\n') +
+        (pending ? `${pending} agente(s) ainda não terminaram. Chame wait_agents de novo.\n\n` : 'Todos terminaram.\n\n') +
           res.map((a) => report(a, true)).join('\n\n---\n\n'),
       );
     },

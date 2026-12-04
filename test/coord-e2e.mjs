@@ -69,7 +69,7 @@ await call('spawn_agents', { agents: [
   { name: 'depende', task: 'Usa o resultado de quebra.', after: ['quebra'] },
 ] });
 const skip = await call('wait_agents', { ids: ['quebra', 'depende'], timeout_seconds: 60 });
-check(/## quebra .*— failed/.test(skip) && /## depende .*— stopped/.test(skip) && /Pulado/.test(skip), 'dependente é pulado quando a etapa anterior falha');
+check(/## quebra .*— failed/.test(skip) && /## depende .*— skipped/.test(skip) && /Pulado/.test(skip), 'dependente é pulado quando a etapa anterior falha');
 
 // 4) Quadro pelo principal.
 await call('board_post', { text: 'lembrem de rodar os testes', to: 'todos' });

@@ -9,13 +9,17 @@ import { randomUUID } from 'node:crypto';
 import { backend as registry } from '../backends/registry';
 import type { AgentBackend, AgentRef, ExecutionTarget, NEvent, Workspace, WorkerCtx } from '../backends/types';
 import { TerminalTarget } from '../exec/terminal';
-import type { AgentEvent, AgentSnapshot, BoardMessage, FeedItem, IntegrationResult, Settings, WorkerPermission } from '../types';
+import type { AgentEvent, AgentSnapshot, AgentStatus, BoardMessage, FeedItem, IntegrationResult, Settings, WorkerPermission } from '../types';
 import { secureDir, tokenEquals } from '../util/secret';
-import { short } from '../util/text';
+import { cleanForTerminal, short } from '../util/text';
 import { createWorktree, diffStat, git, mergeBranch } from './git';
 import { REVIEWER_PROMPT, WORKER_PROMPT } from './prompts';
 
 const FEED_LIMIT = 600;
+/** Mensagens guardadas no quadro (as mais antigas saem). */
+const BOARD_LIMIT = 1000;
+/** Destinatários especiais do quadro: não podem ser nome de agente. */
+const RESERVED = new Set(['todos', 'principal', 'all', 'main']);
 
 /** Permissão das configurações → o que o agente pode fazer com comandos de shell. */
 const COMMANDS: Record<WorkerPermission, WorkerCtx['commands']> = { safe: 'none', standard: 'guarded', full: 'bypass' };
@@ -34,6 +38,8 @@ interface AgentRuntime {
   token: string;
   /** Até onde este agente já leu o quadro. */
   boardCursor: number;
+  /** Ids dos agentes que precisam terminar antes (o snap.after tem os nomes, para mostrar). */
+  afterIds: string[];
   /** Já juntou as branches das dependências (só na primeira execução). */
   afterPrepared?: boolean;
   /**
@@ -55,8 +61,17 @@ export interface SpawnRequest {
   role?: 'reviewer';
 }
 
-const TERMINAL = new Set(['done', 'failed', 'stopped']);
-const settled = (rt: { snap: { status: string }; settled?: boolean }) => TERMINAL.has(rt.snap.status) && rt.settled === true;
+const TERMINAL = new Set<AgentStatus>(['done', 'failed', 'stopped', 'skipped']);
+const settled = (rt: { snap: { status: AgentStatus }; settled?: boolean }) => TERMINAL.has(rt.snap.status) && rt.settled === true;
+
+/** Motivo de não ter criado o worktree, com a saída mais comum explicada. */
+function worktreeError(e: unknown): string {
+  const msg = String((e as Error)?.message ?? e);
+  const why = /unknown revision|ambiguous argument 'HEAD'|does not have any commits|invalid reference/i.test(msg)
+    ? 'o repositório ainda não tem nenhum commit (faça o primeiro commit e tente de novo)'
+    : (/^(fatal|error): .*/m.exec(msg)?.[0] ?? msg.split('\n')[0]);
+  return `Não consegui criar o worktree isolado: ${why}. O agente não rodou na pasta do projeto.`;
+}
 
 /** Dependências trocáveis (os testes usam um backend e um alvo falsos). */
 export interface OrchestratorDeps {
@@ -114,6 +129,7 @@ export class Orchestrator {
     if (target !== 'todos' && target !== 'principal' && !this.get(target)) throw new Error(`Não existe agente "${target}".`);
     const msg: BoardMessage = { seq: ++this.boardSeq, at: Date.now(), from, to: target, text: text.trim() };
     this.board.push(msg);
+    if (this.board.length > BOARD_LIMIT) this.board.splice(0, this.board.length - BOARD_LIMIT);
     for (const rt of this.agents.values()) {
       if (rt.snap.name === from) this.push(rt, 'message', `→ ${target}: ${msg.text}`);
       else if (target === 'todos' || target === rt.snap.name) this.push(rt, 'message', `← ${from}: ${msg.text}`);
@@ -141,49 +157,62 @@ export class Orchestrator {
     return this.get(id)?.feed ?? [];
   }
 
-  /** Abre vários de uma vez, validando as dependências entre eles (nomes e ciclos). */
+  /**
+   * Abre vários de uma vez. Antes de criar qualquer agente: dá nomes únicos, resolve as dependências
+   * para ids (primeiro dentro do lote, depois entre os cards abertos) e recusa ciclos.
+   */
   async spawnMany(reqs: SpawnRequest[]): Promise<AgentSnapshot[]> {
-    const batch = new Set(reqs.map((r) => r.name.trim()));
-    const deps = new Map(reqs.map((r) => [r.name.trim(), (r.after ?? []).map((a) => a.trim())]));
-    for (const [name, after] of deps) {
-      for (const a of after) {
-        if (a === name) throw new Error(`"${name}" não pode depender de si mesmo.`);
-        if (!batch.has(a) && !this.get(a)) throw new Error(`"${name}" depende de "${a}", que não existe.`);
+    const taken = new Set([...this.agents.values()].map((a) => a.snap.name));
+    const plan = reqs.map((req, i) => {
+      const asked = req.name.trim() || `agente-${this.order.length + i + 1}`;
+      if (RESERVED.has(asked.toLowerCase())) throw new Error(`"${asked}" é um nome reservado do quadro; escolha outro.`);
+      // Nomes únicos entre os cards abertos: dependências e mensagens usam o nome.
+      let name = asked;
+      for (let n = 2; taken.has(name); n++) name = `${asked}-${n}`;
+      taken.add(name);
+      return { req, asked, name, id: randomUUID().slice(0, 8), after: [] as string[] };
+    });
+    const nameOf = (id: string) => plan.find((p) => p.id === id)?.name ?? this.agents.get(id)?.snap.name ?? id;
+    for (const p of plan) {
+      for (const raw of p.req.after ?? []) {
+        const a = raw.trim();
+        if (!a) continue;
+        const dep = plan.find((o) => o.asked === a || o.name === a)?.id ?? this.get(a)?.snap.id;
+        if (!dep) throw new Error(`"${p.asked}" depende de "${a}", que não existe.`);
+        if (dep === p.id) throw new Error(`"${p.asked}" não pode depender de si mesmo.`);
+        if (!p.after.includes(dep)) p.after.push(dep);
       }
     }
     // Ciclo (a depende de b, b depende de a) travaria os dois para sempre.
+    const deps = new Map(plan.map((p) => [p.id, p.after]));
     const state = new Map<string, number>();
-    const visit = (n: string, path: string[]): void => {
-      if (state.get(n) === 2) return;
-      if (state.get(n) === 1) throw new Error(`Dependência circular: ${[...path, n].join(' → ')}`);
-      state.set(n, 1);
-      for (const d of deps.get(n) ?? []) if (deps.has(d)) visit(d, [...path, n]);
-      state.set(n, 2);
+    const visit = (id: string, path: string[]): void => {
+      if (state.get(id) === 2) return;
+      if (state.get(id) === 1) throw new Error(`Dependência circular: ${[...path, id].map(nameOf).join(' → ')}`);
+      state.set(id, 1);
+      for (const d of deps.get(id) ?? []) visit(d, [...path, id]);
+      state.set(id, 2);
     };
-    for (const n of deps.keys()) visit(n, []);
+    for (const id of deps.keys()) visit(id, []);
 
-    const out: AgentSnapshot[] = [];
-    for (const r of reqs) out.push(await this.spawn(r));
-    return out;
+    const rts = plan.map((p) => this.register(p.id, p.name, p.req, p.after, p.after.map(nameOf)));
+    for (const [i, rt] of rts.entries()) await this.prepare(rt, plan[i].req);
+    return rts.map((rt) => rt.snap);
   }
 
   async spawn(req: SpawnRequest): Promise<AgentSnapshot> {
+    return (await this.spawnMany([req]))[0];
+  }
+
+  /** Cria o card em "preparando": o pump() só o inicia depois que a pasta dele estiver pronta. */
+  private register(id: string, name: string, req: SpawnRequest, afterIds: string[], after: string[]): AgentRuntime {
     const cfg = this.settings();
-    const id = randomUUID().slice(0, 8);
-    let name = req.name.trim() || `agente-${this.order.length + 1}`;
-    // Nomes únicos entre os cards abertos: dependências e mensagens usam o nome.
-    if ([...this.agents.values()].some((a) => a.snap.name === name)) {
-      let n = 2;
-      while ([...this.agents.values()].some((a) => a.snap.name === `${name}-${n}`)) n++;
-      name = `${name}-${n}`;
-    }
-    const after = (req.after ?? []).map((a) => a.trim()).filter(Boolean);
     const rt: AgentRuntime = {
       snap: {
         id,
         name,
         task: req.task,
-        status: 'queued',
+        status: 'preparing',
         cwd: cfg.workspace,
         isolated: false,
         backend: cfg.workerAgent ?? 'claude',
@@ -192,7 +221,7 @@ export class Orchestrator {
         turns: 0,
         toolCalls: 0,
         tokensOut: 0,
-        activity: after.length ? `Esperando ${after.join(', ')}` : 'Na fila',
+        activity: 'Preparando a pasta do agente…',
         origin: req.origin,
         after: after.length ? after : undefined,
         role: req.role,
@@ -204,28 +233,39 @@ export class Orchestrator {
       queuedPrompt: { text: req.task, resume: false },
       token: randomUUID().replace(/-/g, ''),
       boardCursor: 0,
+      afterIds,
     };
-    if (after.length) rt.snap.status = 'waiting';
     this.agents.set(id, rt);
     this.order.push(id);
+    this.flush(rt);
+    return rt;
+  }
 
+  /** Cria a pasta isolada do agente (worktree) e o põe na fila (ou esperando as dependências). */
+  private async prepare(rt: AgentRuntime, req: SpawnRequest): Promise<void> {
+    const cfg = this.settings();
     if (req.existing) {
       rt.snap.cwd = req.existing.cwd;
       rt.snap.branch = req.existing.branch;
       rt.snap.isolated = true;
       rt.baseRef = req.existing.baseRef;
     } else if (req.isolate ?? cfg.isolate) {
+      let ws: Workspace | null;
       try {
-        const ws = await this.target.prepare(this.ref(rt), cfg.workspace);
-        if (!ws) throw new Error('a pasta não é um repositório git');
-        this.useWorkspace(rt, ws);
+        ws = await this.target.prepare(this.ref(rt), cfg.workspace);
       } catch (e) {
-        this.push(rt, 'stderr', `Sem worktree isolado (${(e as Error).message.split('\n')[0]}). Rodando na pasta do projeto.`);
+        // Num repositório git, sem worktree o agente não começa: nunca roda no seu checkout.
+        if (rt.snap.status === 'preparing') await this.finish(rt, 'failed', worktreeError(e));
+        return;
       }
+      if (ws) this.useWorkspace(rt, ws);
+      else this.push(rt, 'stderr', 'A pasta não é um repositório git: o agente trabalha direto nela, sem worktree isolado.');
     }
+    if (rt.snap.status !== 'preparing') return this.flush(rt); // parado enquanto preparava
+    rt.snap.status = rt.afterIds.length ? 'waiting' : 'queued';
+    rt.snap.activity = rt.afterIds.length ? `Esperando ${rt.snap.after!.join(', ')}` : 'Na fila';
     this.flush(rt);
     this.pump();
-    return rt.snap;
   }
 
   /** Manda uma nova mensagem para um agente que já terminou (retoma a mesma sessão). */
@@ -248,8 +288,8 @@ export class Orchestrator {
   stop(id: string): AgentSnapshot {
     const rt = this.get(id);
     if (!rt) throw new Error(`Agente "${id}" não existe.`);
-    if (rt.snap.status === 'queued' || rt.snap.status === 'waiting') {
-      this.finish(rt, 'stopped', 'Cancelado antes de começar.');
+    if (rt.snap.status === 'queued' || rt.snap.status === 'waiting' || rt.snap.status === 'preparing') {
+      void this.finish(rt, 'stopped', 'Cancelado antes de começar.');
     } else if (rt.proc && rt.snap.status === 'running') {
       rt.snap.status = 'stopped';
       this.target.stop(rt.proc, this.ref(rt));
@@ -282,12 +322,15 @@ export class Orchestrator {
     this.order = this.order.filter((x) => x !== rt.snap.id);
   }
 
-  /** Espera os agentes terminarem (ou o tempo acabar). */
-  waitFor(ids: string[] | undefined, timeoutMs: number): Promise<AgentSnapshot[]> {
-    const targets = (ids?.length ? ids.map((i) => this.get(i)) : this.order.map((i) => this.agents.get(i)))
-      .filter((x): x is AgentRuntime => !!x);
+  /** Espera os agentes terminarem (ou o tempo acabar). Um id ou nome que não existe é erro. */
+  async waitFor(ids: string[] | undefined, timeoutMs: number): Promise<AgentSnapshot[]> {
+    const targets = (ids?.length ? ids : this.order).map((i) => {
+      const rt = this.get(i);
+      if (!rt) throw new Error(`Agente "${i}" não existe.`);
+      return rt;
+    });
     const pending = targets.filter((t) => !settled(t));
-    if (!pending.length) return Promise.resolve(targets.map((t) => t.snap));
+    if (!pending.length) return targets.map((t) => t.snap);
     return new Promise((res) => {
       let done = false;
       const finish = () => {
@@ -316,11 +359,11 @@ export class Orchestrator {
     for (const id of this.order) {
       const rt = this.agents.get(id)!;
       if (rt.snap.status !== 'waiting') continue;
-      const deps = (rt.snap.after ?? []).map((n) => this.get(n));
-      const bad = deps.find((d) => !d || ((d.snap.status === 'failed' || d.snap.status === 'stopped') && d.settled));
-      if (bad !== undefined) {
-        const who = bad ? bad.snap.name : (rt.snap.after ?? []).find((n) => !this.get(n));
-        void this.finish(rt, 'stopped', `Pulado: a etapa anterior "${who}" não terminou com sucesso.`);
+      const deps = rt.afterIds.map((d) => this.agents.get(d));
+      // Etapa anterior que falhou, foi parada, pulada ou fechada: esta não começa.
+      const bad = deps.findIndex((d) => !d || (d.snap.status !== 'done' && TERMINAL.has(d.snap.status) && d.settled));
+      if (bad >= 0) {
+        void this.finish(rt, 'skipped', `Pulado: a etapa anterior "${rt.snap.after?.[bad] ?? '?'}" não terminou com sucesso.`);
         continue;
       }
       if (deps.every((d) => d!.snap.status === 'done' && d!.settled)) {
@@ -344,7 +387,7 @@ export class Orchestrator {
    * no worktree dele (para ele partir do código delas) e monta o contexto com os resultados.
    */
   private async prepareAfter(rt: AgentRuntime): Promise<string> {
-    const deps = (rt.snap.after ?? []).map((n) => this.get(n)).filter((d): d is AgentRuntime => !!d);
+    const deps = rt.afterIds.map((d) => this.agents.get(d)).filter((d): d is AgentRuntime => !!d);
     const lines: string[] = [];
     for (const d of deps) {
       let merged = '';
@@ -557,8 +600,8 @@ export class Orchestrator {
       this.push(rt, 'result', text || '(sem resumo)');
     } else {
       rt.snap.error = text;
-      rt.snap.activity = status === 'stopped' ? 'Parado' : 'Falhou';
-      this.push(rt, status === 'stopped' ? 'system' : 'tool_error', text);
+      rt.snap.activity = status === 'stopped' ? 'Parado' : status === 'skipped' ? 'Pulado' : 'Falhou';
+      this.push(rt, status === 'failed' ? 'tool_error' : 'system', text);
     }
     if (rt.proc && rt.snap.status !== 'running') this.target.stop(rt.proc, this.ref(rt));
     this.target.dispose(this.ref(rt));
@@ -578,7 +621,8 @@ export class Orchestrator {
   }
 
   private push(rt: AgentRuntime, kind: FeedItem['kind'], text: string, tool?: string): void {
-    const item: FeedItem = { seq: ++rt.seq, at: Date.now(), kind, text, tool };
+    // Ponto único: todo texto de agente que vai para o feed (e para a tela) passa pelo filtro.
+    const item: FeedItem = { seq: ++rt.seq, at: Date.now(), kind, text: cleanForTerminal(text), tool };
     rt.feed.push(item);
     if (rt.feed.length > FEED_LIMIT) rt.feed.splice(0, rt.feed.length - FEED_LIMIT);
     rt.pending.push(item);

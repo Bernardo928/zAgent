@@ -2,7 +2,7 @@
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import type { ZagentApi } from '../preload';
-import type { AgentEvent, AgentSnapshot, FeedItem, Settings } from '../../core/types';
+import { isActive, type AgentEvent, type AgentSnapshot, type FeedItem, type Settings } from '../../core/types';
 
 declare global {
   interface Window { zagent: ZagentApi }
@@ -45,12 +45,14 @@ const fmtTokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : Stri
 const fmtUsd = (n: number) => `US$ ${n < 0.01 && n > 0 ? n.toFixed(4) : n.toFixed(2)}`;
 
 const STATUS_LABEL: Record<AgentSnapshot['status'], string> = {
+  preparing: 'preparando',
   waiting: 'esperando',
   queued: 'na fila',
   running: 'rodando',
   done: 'concluído',
   failed: 'falhou',
   stopped: 'parado',
+  skipped: 'pulado',
 };
 
 function toast(text: string, status?: AgentSnapshot['status']) {
@@ -219,7 +221,7 @@ function renderCard(c: CardState): void {
   q('.card-meta').innerHTML = meta.join('');
 
   const foot = q('.card-foot');
-  const live = a.status === 'running' || a.status === 'queued';
+  const live = isActive(a.status);
   if (live) {
     foot.innerHTML = `<span class="activity" title="${esc(a.activity)}">${esc(a.activity)}</span>
       <button class="btn small danger" data-act="stop">${icon('stop')}Parar</button>`;
@@ -328,7 +330,7 @@ function toggleFocus(id: string) {
 
 $('clear-done').addEventListener('click', async () => {
   for (const [id, c] of cards) {
-    if (['done', 'failed', 'stopped'].includes(c.snap.status)) {
+    if (!isActive(c.snap.status)) {
       await api.agents.dismiss(id);
       removeCard(id);
     }

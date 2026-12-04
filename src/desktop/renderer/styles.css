@@ -151,6 +151,8 @@ body.mac .topbar { padding-left: 82px; }
 .s-stopped { --c: var(--stopped); }
 .s-queued { --c: var(--queued); }
 .s-waiting { --c: var(--warn); }
+.s-preparing { --c: var(--queued); }
+.s-skipped { --c: var(--stopped); }
 [class*='s-'] > .dot, .dot[class*='s-'], .card .card-title .dot { background: var(--c); }
 .s-running > .dot, .dot.s-running, .card.s-running .card-title .dot { box-shadow: 0 0 0 0 var(--c); animation: pulse 1.6s infinite; }
 @keyframes pulse {
