@@ -1,13 +1,13 @@
 // Um projeto aberto no hub: orquestrador, histórico, token MCP do agente principal e as operações de git.
 import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { basename, join, relative, isAbsolute } from 'node:path';
+import { basename } from 'node:path';
 import type { AgentBackend, AgentRef, ExecutionTarget, GuardHook, Workspace } from '../backends/types';
 import type { McpOptions, McpProject } from '../mcp/server';
 import { repoRoot } from '../orchestrator/git';
 import { Orchestrator } from '../orchestrator/orchestrator';
 import { agentDiff, cleanApply, cleanPlan, mergeInto, mergePreview, removeWork } from '../orchestrator/review';
-import { ProjectStore, type AgentRecord } from '../store/projectStore';
+import { ProjectStore } from '../store/projectStore';
 import { isActive, type AgentEvent, type AgentSnapshot, type Settings } from '../types';
 import type { CleanPlan, CleanResult, DiffResult, MergePreview, MergeResult } from './api';
 
@@ -22,18 +22,6 @@ export interface ProjectDeps {
   target?: ExecutionTarget;
   guardHook?: (agent: AgentRef, ws: Workspace | null) => GuardHook | undefined;
   mcp?: Pick<McpOptions, 'agentTools' | 'log'>;
-}
-
-/** Card do histórico só volta se a pasta dele é o projeto ou fica dentro de <projeto>/.zagent/. */
-function trusted(root: string, rec: AgentRecord): boolean {
-  const s = rec.snap;
-  if (s.backend !== 'claude' && s.backend !== 'opencode') return false;
-  if (s.branch !== undefined && !s.branch.startsWith('zagent/')) return false;
-  if (rec.baseRef !== undefined && !/^[0-9a-f]{7,64}$/i.test(rec.baseRef)) return false;
-  if (typeof s.cwd !== 'string') return false;
-  if (s.cwd === root) return !s.isolated;
-  const rel = relative(join(root, '.zagent'), s.cwd);
-  return !!rel && !rel.startsWith('..') && !isAbsolute(rel);
 }
 
 export class Project {
@@ -56,7 +44,7 @@ export class Project {
       store: this.store,
       gate: deps.gate,
     });
-    const recs = this.store.loadAgents().filter((r) => trusted(root, r));
+    const recs = this.store.loadAgents();
     this.orch.restore(recs.map((r) => ({ ...r, feed: this.store.loadFeed(r.snap.id) })), this.store.loadBoard());
     this.mcp = { orch: this.orch, token: this.token, opts: { ...deps.mcp, projectId: this.id } };
   }

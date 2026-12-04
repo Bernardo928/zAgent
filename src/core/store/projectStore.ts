@@ -6,8 +6,8 @@
 //   board.jsonl          quadro de mensagens (até 1000)
 //   integrations.jsonl   integrações feitas
 import { randomBytes } from 'node:crypto';
-import { readdirSync, readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, join, relative } from 'node:path';
 import { isActive, type AgentSnapshot, type BoardMessage, type FeedItem, type IntegrationResult } from '../types';
 import { killOrphan, type ProcRef } from '../util/orphan';
 import { secureDir } from '../util/secret';
@@ -41,7 +41,7 @@ export class ProjectStore {
   private boardLines = 0;
   private timer?: NodeJS.Timeout;
 
-  constructor(projectRoot: string, private hubId: string) {
+  constructor(private projectRoot: string, private hubId: string) {
     this.dir = join(projectRoot, '.zagent', 'state');
     secureDir(join(projectRoot, '.zagent'));
     secureDir(this.dir);
@@ -74,6 +74,8 @@ export class ProjectStore {
       try {
         const rec = JSON.parse(readFileSync(join(dir, f), 'utf8')) as AgentRecord;
         if (!rec?.snap?.id || rec.snap.id !== f.slice(0, -5)) continue;
+        // O repositório pode ter commitado .zagent/state: tudo aqui é não confiável até passar pelo filtro.
+        if (!trustedRecord(this.projectRoot, rec)) continue;
         if (isActive(rec.snap.status)) {
           // O hub caiu com o agente rodando: o processo (grupo próprio) pode ter ficado órfão.
           if (!this.readOnly) killOrphan(rec.proc);
@@ -158,6 +160,37 @@ export class ProjectStore {
     this.flush();
     if (!this.readOnly) releaseLock(join(this.dir, 'lock'), this.hubId);
   }
+}
+
+const SESSION = { claude: /^[0-9a-fA-F-]{8,64}$/, opencode: /^ses_[A-Za-z0-9]{6,64}$/ } as const;
+
+/** Caminho real de `p` está dentro do caminho real de `base` (e não é o próprio `base`). */
+function realInside(base: string, p: string): boolean {
+  const rel = relative(realpathSync(base), realpathSync(p));
+  return !!rel && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+/**
+ * Card do histórico só volta se a pasta dele existe, não é link e fica (pelo caminho real) no projeto
+ * (sem isolamento) ou dentro de <projeto>/.zagent/. Uma sessão com formato estranho é descartada
+ * (o card fica, sem retomada pela sessão). Pode ajustar `rec` (tira o sessionId inválido).
+ */
+export function trustedRecord(root: string, rec: AgentRecord): boolean {
+  const s = rec.snap;
+  if (s.backend !== 'claude' && s.backend !== 'opencode') return false;
+  if (s.branch !== undefined && (typeof s.branch !== 'string' || !s.branch.startsWith('zagent/'))) return false;
+  if (rec.baseRef !== undefined && !/^[0-9a-f]{7,64}$/i.test(String(rec.baseRef))) return false;
+  if (typeof s.cwd !== 'string' || !isAbsolute(s.cwd)) return false;
+  try {
+    if (lstatSync(s.cwd).isSymbolicLink() || !lstatSync(s.cwd).isDirectory()) return false;
+    if (s.cwd === root) {
+      if (s.isolated || realpathSync(s.cwd) !== realpathSync(root)) return false;
+    } else if (!realInside(join(root, '.zagent'), s.cwd)) return false;
+  } catch {
+    return false; // não existe (ou não dá para ler): não volta
+  }
+  if (s.sessionId !== undefined && (typeof s.sessionId !== 'string' || !SESSION[s.backend].test(s.sessionId))) delete s.sessionId;
+  return true;
 }
 
 /**
