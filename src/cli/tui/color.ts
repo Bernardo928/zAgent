@@ -55,9 +55,22 @@ export function rgbTo16(c: RGB): number {
   return nearest(c, ANSI16);
 }
 
+/** Cor RGB, ou índice de paleta (0–255) usado como está: tabela explícita do tema (seção 2.8 do design). */
+export type Color = RGB | number;
+
+/** RGB de um índice 16–255 da paleta do xterm (cubo 6×6×6 e rampa de cinza). */
+export function rgbOf256(n: number): RGB {
+  if (n >= 232) {
+    const v = 8 + 10 * (n - 232);
+    return [v, v, v];
+  }
+  const i = n - 16;
+  return [CUBE[Math.floor(i / 36)], CUBE[Math.floor(i / 6) % 6], CUBE[i % 6]];
+}
+
 export interface Style {
-  fg?: RGB;
-  bg?: RGB;
+  fg?: Color;
+  bg?: Color;
   bold?: boolean;
   /** Fraco. Some no nível 0. */
   dim?: boolean;
@@ -65,7 +78,11 @@ export interface Style {
   inverse?: boolean;
 }
 
-function colorParam(c: RGB, level: ColorLevel, bg: boolean): string {
+function colorParam(c: Color, level: ColorLevel, bg: boolean): string {
+  if (typeof c === 'number') {
+    if (c > 15) return `${bg ? 48 : 38};5;${c}`;
+    return String((c < 8 ? 30 : 82) + c + (bg ? 10 : 0));
+  }
   if (level === 3) return `${bg ? 48 : 38};2;${c.map(byte).join(';')}`;
   if (level === 2) return `${bg ? 48 : 38};5;${rgbTo256(c)}`;
   const i = rgbTo16(c);

@@ -35,7 +35,7 @@ for i in $(seq 1 60); do
   T=$(tmux capture-pane -p -t "$L" | grep -v "^[[:space:]]*$" | tail -15)
   if grep -q 'Enter to confirm' <<<"$T"; then tmux send-keys -t "$L" Enter; fi
   R=$(tmux capture-pane -p -t "$M")
-  N=$(grep -cE 'CONCLUÍDO|FALHOU' <<<"$R")
+  N=$(grep -cE 'CONCLUÍDO|FALHOU|PRONTO|ERRO' <<<"$R")
   echo "$i concluídos=$N"
   if [ "$N" -ge 2 ]; then sleep 30; break; fi
 done

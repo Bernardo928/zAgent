@@ -52,7 +52,7 @@ try {
   if (!info) throw new Error('o monitor não ficou pronto');
   check(mode(run) === 0o700, 'pasta run em 0700');
   check(readdirSync(run).every((f) => mode(join(run, f)) === 0o600), `arquivos da sessão em 0600: ${readdirSync(run).join(' ')}`);
-  check(await until(() => screen().includes('Nenhum agente ainda'), 3000), 'tela inicial vazia');
+  check(await until(() => /Nenhum agente (ainda|neste projeto ainda)/.test(screen()), 3000), 'tela inicial vazia');
 
   const cfg = JSON.parse(readFileSync(info.mcpConfig, 'utf8')).mcpServers.zagent;
   client = new Client({ name: 't', version: '1' });
@@ -74,14 +74,14 @@ try {
   await sleep(500);
   t = cap('cli-fim');
   console.log(t);
-  check(/api\s+CONCLUÍDO/.test(t), 'api concluído');
-  check(/front\s+CONCLUÍDO/.test(t), 'front concluído');
-  check(/migracao\s+FALHOU/.test(t), 'migracao falhou');
+  check(/api\s+(CONCLUÍDO|PRONTO)/.test(t), 'api pronto');
+  check(/front\s+(CONCLUÍDO|PRONTO)/.test(t), 'front pronto');
+  check(/migracao\s+(FALHOU|ERRO)/.test(t), 'migracao com erro');
   check(t.includes('bloq.'), 'comando negado aparece como bloqueado');
   check(!readdirSync(run).some((f) => f.startsWith('worker-')), 'arquivos dos agentes apagados no fim');
 
   execSync(`tmux send-keys -t ${S} Enter`);
-  check(await until(() => /pasta: .*\.zagent\/worktrees\/api-/.test(screen()), 3000), 'enter abre o card com a pasta do worktree');
+  check(await until(() => /pasta:? +.*\.zagent\/worktrees\/api-/.test(screen()), 3000), 'enter abre o card com a pasta do worktree');
   await client.close().catch(() => {});
 
   // `zagent claude` (agente principal = claude falso): quando ele sai, avisa o monitor pelo MCP e tudo fecha.

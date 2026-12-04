@@ -2,9 +2,10 @@
 
 /**
  * preparing = criando a pasta isolada do agente (worktree); waiting = esperando outros agentes terminarem
- * (dependências); skipped = pulado porque uma etapa anterior não terminou com sucesso.
+ * (dependências); skipped = pulado porque uma etapa anterior não terminou com sucesso;
+ * interrupted = o zAgent fechou (ou o projeto foi fechado) com o agente ainda ativo: retomável pela sessão.
  */
-export type AgentStatus = 'preparing' | 'waiting' | 'queued' | 'running' | 'done' | 'failed' | 'stopped' | 'skipped';
+export type AgentStatus = 'preparing' | 'waiting' | 'queued' | 'running' | 'done' | 'failed' | 'stopped' | 'skipped' | 'interrupted';
 
 /** Ainda não terminou: conta na confirmação de saída e no "ainda rodando" do wait_agents. */
 export const isActive = (s: AgentStatus): boolean => s === 'preparing' || s === 'waiting' || s === 'queued' || s === 'running';
@@ -56,6 +57,8 @@ export interface AgentSnapshot {
   after?: string[];
   /** Papel especial: revisor da integração. */
   role?: 'reviewer';
+  /** Card escondido (arquivado). O worktree e a branch continuam até a limpeza. */
+  archived?: boolean;
 }
 
 export interface BoardMessage {
