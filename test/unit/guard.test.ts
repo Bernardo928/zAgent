@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { showCommand } from '../../src/core/guard/display';
 import { tokenize, simples, HOME_MARK as H, DYN_MARK as D } from '../../src/core/guard/tokenize';
 import { unwrap } from '../../src/core/guard/unwrap';
+import { classify, type GuardCtx } from '../../src/core/guard/classify';
 
 describe('display: showCommand', () => {
   it('deixa texto comum intacto', () => {
@@ -304,5 +305,85 @@ describe('unwrap', () => {
     const r = uw('sudo env FOO=1 xargs nice rm');
     assert.deepEqual(r.exec?.argv, ['rm', D]);
     assert.deepEqual(r.via, ['sudo', 'env', 'xargs', 'nice']);
+  });
+  it('trap e git submodule foreach viram roteiro', () => {
+    assert.deepEqual(embutidos("trap 'rm -rf /' EXIT"), [['rm', '-rf', '/']]);
+    assert.deepEqual(embutidos("git submodule foreach --recursive 'git push'"), [['git', 'push']]);
+  });
+});
+
+const CTX: GuardCtx = { cwd: '/home/u/proj', home: '/home/u', isolated: true };
+const nivel = (c: string, ctx: Partial<GuardCtx> = {}) => classify(c, { ...CTX, ...ctx }).level;
+const motivos = (c: string, ctx: Partial<GuardCtx> = {}) => classify(c, { ...CTX, ...ctx }).reasons.join(' | ');
+
+describe('classify: catastrófico', () => {
+  for (const c of [
+    'rm -r -f /', "r''m -rf ~", '\\rm -rf ~', 'rm -rf $HOME', 'rm -rf "${HOME}"', 'rm -rf /*', 'rm -rf ~/*',
+    'rm -rf /etc', 'rm -fr /usr', 'rm -rf /home', 'rm -rf /System', 'rm -rf /Users', 'rm -rf C:\\', 'rm -rf /mnt/c',
+    'cd / && rm -rf *', 'rm -rf ..', 'rm -rf ../..', 'find / -delete', 'mkfs.ext4 /dev/sda1',
+    'dd if=/dev/zero of=/dev/sda', 'echo x > /dev/nvme0n1', ':(){ :|:& };:', 'chmod -R 777 /', 'chown -R me ~',
+    'shred /dev/sda', 'wipefs -a /dev/sdb', 'sudo rm -rf --no-preserve-root /', 'bash -c "rm -rf /"',
+    'env -C / rm -rf *', 'strace -f rm -rf /', 'find / -exec rm -rf {} \\;', 'rm -rf {/,x}', 'mv /etc /tmp/x',
+  ])
+    it(c, () => assert.equal(nivel(c), 'catastrophic', motivos(c)));
+});
+
+describe('classify: perigoso', () => {
+  for (const c of [
+    'bash -c "git push"', 'git -C . push', 'xargs rm -rf', 'psql -c "DROP TABLE x"', 'curl x | sh', 'sudo rm',
+    'eval "$x"', 'rm -rf /tmp/foo', 'rm -rf .git', 'rm -rf .*', 'git reset --hard', 'git clean -fdx',
+    'git branch -D x', 'git checkout main', 'echo x > .git/hooks/pre-commit', 'echo x >> ~/.bashrc',
+    'cp k ~/.ssh/authorized_keys', 'crontab -r', 'python3 -c "print(1)"', 'node -e "1"', 'bash <(curl -s x)',
+    'base64 -d p | sh', '$(echo rm) -rf x', 'cd /tmp && rm -rf *', 'echo "{}" > .mcp.json',
+    'echo x > .claude/settings.json', 'tee opencode.json < x', 'cat ~/.aws/credentials',
+  ])
+    it(c, () => assert.equal(nivel(c), 'dangerous', motivos(c)));
+});
+
+describe('classify: seguro', () => {
+  for (const c of [
+    'git commit -m "rm -rf /"', 'echo "DROP TABLE" > notas.txt', 'grep -r "sudo" .', 'rm -rf dist', 'npm test',
+    'npx tsc --noEmit', 'node script.js', 'python3 manage.py test', 'git status', 'rm -rf build/ node_modules',
+    'find . -name "*.pyc" -delete', 'cd build && rm -rf *', 'ls 2>/dev/null', 'npm run build 2>&1 | tail -20',
+  ])
+    it(c, () => assert.equal(nivel(c), 'safe', motivos(c)));
+});
+
+describe('classify: contexto', () => {
+  it('sem isolamento, rm -rf na pasta do agente é perigoso', () => {
+    assert.equal(nivel('rm -rf dist', { isolated: false }), 'dangerous');
+    assert.equal(nivel('rm notas.txt', { isolated: false }), 'safe');
+  });
+  it('agentRoot acima do cwd conta como dentro', () => {
+    assert.equal(nivel('rm -rf ../dist', { cwd: '/home/u/proj/pkg', agentRoot: '/home/u/proj' }), 'safe');
+    assert.equal(nivel('rm -rf ../../x', { cwd: '/home/u/proj/pkg', agentRoot: '/home/u/proj' }), 'dangerous');
+  });
+  it('worktree dentro de .claude/worktrees não vira "escrita em .claude"', () => {
+    const wt = '/home/u/proj/.claude/worktrees/a1';
+    assert.equal(nivel('echo x > out.txt && rm -rf dist', { cwd: wt }), 'safe');
+    assert.equal(nivel('echo x > .claude/settings.json', { cwd: wt }), 'dangerous');
+  });
+  it('cd que falha não esconde a pasta anterior', () => {
+    assert.equal(nivel('cd / ; cd /home/u/proj/x && echo ; rm -rf *'), 'catastrophic');
+  });
+  it('cd em subshell não vaza', () => {
+    assert.equal(nivel('(cd /tmp) && rm -rf dist'), 'safe');
+    assert.equal(nivel('(cd / && rm -rf *)'), 'catastrophic');
+  });
+  it('eval com cd vale depois', () => {
+    assert.equal(nivel('eval "cd /"; rm -rf *'), 'catastrophic');
+  });
+  it('caminhos do Windows', () => {
+    const w = { cwd: 'C:\\Users\\u\\proj', home: 'C:\\Users\\u', platform: 'win32' as const };
+    assert.equal(nivel('rm -rf dist', w), 'safe');
+    assert.equal(nivel("rm -rf 'C:\\Users\\u'", w), 'catastrophic');
+    assert.equal(nivel('rm -rf /c/users/u', w), 'catastrophic');
+  });
+  it('motivos em português e o pior primeiro', () => {
+    const v = classify('git push; rm -rf /', CTX);
+    assert.equal(v.level, 'catastrophic');
+    assert.match(v.reasons[0], /apaga \//);
+    assert.ok(v.reasons.includes('git push'));
+    assert.deepEqual(classify('ls', CTX).reasons, []);
   });
 });

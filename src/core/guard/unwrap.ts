@@ -21,6 +21,7 @@ export interface Embedded {
   script: Script;
   via: string;
   error?: string;
+  cwd: Word[]; // trocas de pasta antes do roteiro (env -C … sh -c)
 }
 
 export interface Unwrapped {
@@ -38,7 +39,7 @@ export const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh'
 export const base = (s: string) => s.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '').toLowerCase();
 
 export const lit = (value: string, dyn = false, glob = false): Word => ({
-  value, raw: value, dyn, glob, brace: false, quoted: false, proc: false, subs: [],
+  value, raw: value.split(DYN_MARK).join('…'), dyn, glob, brace: false, quoted: false, proc: false, subs: [],
 });
 
 const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
@@ -69,9 +70,9 @@ function pulaOpcoes(w: Word[], i: number, comArg: string, longComArg: string[] =
   return i;
 }
 
-function embute(text: string, via: string): Embedded {
+function embute(text: string, via: string, cwd: Word[]): Embedded {
   const p = tokenize(text);
-  return { script: p.script, via, error: p.error };
+  return { script: p.script, via, error: p.error, cwd };
 }
 
 /** Pontos de partida do find (antes da primeira expressão); padrão ".". */
@@ -93,6 +94,7 @@ export function unwrap(words: Word[]): Unwrapped {
   const cwd: Word[] = [];
   let w = words;
   let stdinArgs = false;
+  const emb = (text: string, via: string) => embute(text, via, [...cwd]);
   const fim = (extra: Partial<Exec> = {}): Unwrapped => {
     if (w.length)
       u.exec = {
@@ -122,8 +124,8 @@ export function unwrap(words: Word[]): Unwrapped {
         u.privileged = true;
         for (let j = 1; j < w.length; j++) {
           const m = /^--command=([\s\S]*)$/.exec(a[j]);
-          if (m) u.scripts.push(embute(m[1], 'su -c'));
-          else if ((/^-[a-zA-Z]*c$/.test(a[j]) || a[j] === '--command') && j + 1 < w.length) u.scripts.push(embute(a[++j], 'su -c'));
+          if (m) u.scripts.push(emb(m[1], 'su -c'));
+          else if ((/^-[a-zA-Z]*c$/.test(a[j]) || a[j] === '--command') && j + 1 < w.length) u.scripts.push(emb(a[++j], 'su -c'));
         }
         return u; // su sem -c abre shell; o privilégio já basta para perigoso
       }
@@ -141,7 +143,7 @@ export function unwrap(words: Word[]): Unwrapped {
           else if (/^-[a-zA-Z]*S./.test(v)) s = v.slice(v.indexOf('S') + 1);
           if (s !== undefined) {
             u.via.push('env');
-            u.scripts.push(embute([s, ...a.slice(i + pula).map(q)].join(' '), 'env -S'));
+            u.scripts.push(emb([s, ...a.slice(i + pula).map(q)].join(' '), 'env -S'));
             return u;
           }
           if (v === '-C' || v === '--chdir') { if (w[i + 1]) cwd.push(w[i + 1]); i += 2; continue; }
@@ -186,7 +188,7 @@ export function unwrap(words: Word[]): Unwrapped {
         const direto = a.slice(1, i).some((x) => x === '--exec' || /^-[a-zA-Z]*x/.test(x));
         if (!direto) {
           u.via.push('watch');
-          u.scripts.push(embute(a.slice(i).join(' '), 'watch'));
+          u.scripts.push(emb(a.slice(i).join(' '), 'watch'));
           return u;
         }
         break;
@@ -244,12 +246,26 @@ export function unwrap(words: Word[]): Unwrapped {
           j++;
         }
         w = [w[0], ...w.slice(j)];
+        // git submodule foreach '<comando>' roda o texto num shell
+        const fe = w.findIndex((x) => x.value === 'foreach');
+        if (w[1]?.value === 'submodule' && fe > 0) {
+          const k = pulaOpcoes(w, fe + 1, '');
+          if (k < w.length) u.scripts.push(emb(w.slice(k).map((x) => x.value).join(' '), 'git submodule foreach'));
+        }
         return fim({ gitConfig: cfg });
       }
+      case 'trap':
+        // trap 'comando' SINAL: o texto roda depois, no mesmo shell
+        if (w[1] && !/^-[lp]?$/.test(a[1]) && a[1] !== '') {
+          u.via.push('trap');
+          if (w[1].dyn) u.unparsable = 'trap com variável';
+          else u.scripts.push(emb(a[1], 'trap'));
+        }
+        return u;
       case 'eval':
         u.via.push('eval');
         if (w.slice(1).some((x) => x.dyn)) u.unparsable = 'eval com variável';
-        else u.scripts.push(embute(a.slice(1).join(' '), 'eval'));
+        else u.scripts.push(emb(a.slice(1).join(' '), 'eval'));
         return u;
       default: {
         if (!SHELLS.has(nome)) return fim();
@@ -268,7 +284,7 @@ export function unwrap(words: Word[]): Unwrapped {
         }
         if (comC) {
           u.via.push(nome + ' -c');
-          if (j < w.length) u.scripts.push(embute(a[j], nome + ' -c'));
+          if (j < w.length) u.scripts.push(emb(a[j], nome + ' -c'));
           return u;
         }
         return fim({ shellStdin: stdin || j >= w.length });
