@@ -214,6 +214,16 @@ export class Hub implements HubApi {
     if (!this.projectsById.size && !this.closed) this.opts.onEmpty?.();
   }
 
+  /** Configurações atuais (síncrono, para a guarda). */
+  get settings(): ZSettings {
+    return this.cfg.settings;
+  }
+
+  /** Pasta de um projeto aberto (undefined = não está aberto). */
+  projectPath(projectId: string): string | undefined {
+    return this.projectsById.get(projectId)?.root;
+  }
+
   /** Endpoint MCP do agente principal de um projeto (rota /p/<id>/mcp, token do projeto). */
   mainEndpoint(projectId: string): McpEndpoint & { cwd: string } {
     const p = this.project(projectId);

@@ -5,7 +5,9 @@ import { join, resolve } from 'node:path';
 import { backend } from '../core/backends/registry';
 import type { GuardHook } from '../core/backends/types';
 import { startControl } from '../core/hub/control';
+import { createHubGuard } from '../core/hub/guard';
 import { Hub, type HubOverrides } from '../core/hub/hub';
+import { guardHookFor } from '../core/guard/hookConfig';
 import { RemoteHubApi } from '../core/hub/remoteApi';
 import { repoRoot } from '../core/orchestrator/git';
 import { MAIN_PROMPT, mcpConfigJson } from '../core/orchestrator/prompts';
@@ -257,7 +259,10 @@ async function hostHub(p: Parsed, hooks: { ui?: TmuxUi; onEmpty: () => void }) {
       appendFileSync(join(HOME, 'hub.log'), `${new Date().toISOString()} ${msg}\n`, { mode: 0o600 });
     } catch { /* sem log */ }
   };
-  const hub = new Hub({
+  let hub: Hub;
+  const guard = createHubGuard(() => hub, loadSettings(HOME).settings);
+  hub = new Hub({
+    ...guard.options,
     home: HOME,
     overrides: p.overrides,
     log,
@@ -377,18 +382,25 @@ async function runMainAgent(api: RemoteHubApi, projectId: string, agent: MainAge
   return code;
 }
 
+/** Hook da guarda do agente principal (pasta = o projeto, sem isolamento). */
+async function mainGuard(api: RemoteHubApi, projectId: string): Promise<GuardHook> {
+  const { settings } = await api.getSettings();
+  const ep = await api.mainEndpoint(projectId);
+  return guardHookFor('main', { policy: settings.guard.policy, agentRoot: ep.cwd, isolated: false, approvalTimeoutSec: settings.guard.approvalTimeoutSec });
+}
+
 async function runMain(p: Parsed): Promise<void> {
   const sock = process.env.ZAGENT_HUB_SOCK;
   if (!sock || !p.project) die('uso interno: zagent main --project <id> (dentro do tmux do zAgent)');
   const api = await RemoteHubApi.connect(sock);
-  process.exit(await runMainAgent(api, p.project, p.agent ?? 'claude', p.extra));
+  process.exit(await runMainAgent(api, p.project, p.agent ?? 'claude', p.extra, await mainGuard(api, p.project)));
 }
 
 async function runAttach(p: Parsed, agent: MainAgent): Promise<void> {
   const api = await connectHub();
   if (!api) die('Nenhum zAgent rodando. Abra outro terminal e rode `zagent monitor` primeiro (ou só `zagent`, com tmux).');
   const v = await api.openProject(p.cwd);
-  const code = await runMainAgent(api, v.id, agent, p.extra);
+  const code = await runMainAgent(api, v.id, agent, p.extra, await mainGuard(api, v.id));
   if (!p.noIntro && process.stdout.isTTY) await runOutro();
   process.exit(code);
 }

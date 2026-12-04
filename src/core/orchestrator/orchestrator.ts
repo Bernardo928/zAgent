@@ -624,7 +624,20 @@ export class Orchestrator {
     try {
       backend = this.backendOf(rt.snap.backend);
       secureDir(this.settingsDir);
-      const commands = COMMANDS[cfg.workerPermission] ?? 'guarded';
+      let commands = COMMANDS[cfg.workerPermission] ?? 'guarded';
+      // Falha fechada: modo guardado sem hook montado vira "sem comandos", nunca "sem guarda".
+      let guardHook: GuardHook | undefined;
+      if (commands === 'guarded') {
+        try {
+          guardHook = this.guardHookOf?.(ref, rt.snap.isolated ? this.workspace(rt) : null);
+        } catch (e) {
+          this.push(rt, 'stderr', `Erro ao montar a guarda: ${(e as Error).message.split('\n')[0]}`);
+        }
+        if (!guardHook) {
+          commands = 'none';
+          this.push(rt, 'stderr', 'Guarda de comandos indisponível: este agente roda sem comandos de shell.');
+        }
+      }
       const launch = backend.workerCommand({
         agent: ref,
         prompt: text,
@@ -635,7 +648,7 @@ export class Orchestrator {
         commands,
         exec: this.target.kind,
         mcp: this.workerMcp(rt) ?? undefined,
-        guardHook: commands === 'guarded' ? this.guardHookOf?.(ref, rt.snap.isolated ? this.workspace(rt) : null) : undefined,
+        guardHook,
         runDir: this.settingsDir,
       });
       // Modelo do card até a CLI informar o real (o OpenCode não informa): o pedido, ou o padrão da CLI.
