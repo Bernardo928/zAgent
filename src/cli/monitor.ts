@@ -1,6 +1,6 @@
 // Monitor de agentes no terminal: hospeda o orquestrador + servidor MCP e desenha um card por agente.
 import { emitKeypressEvents } from 'node:readline';
-import type { Orchestrator } from '../core/orchestrator/orchestrator';
+import type { HubApi, HubEvent } from '../core/hub/api';
 import { isActive, type AgentEvent, type AgentSnapshot, type FeedItem } from '../core/types';
 import { cleanForTerminal } from '../core/util/text';
 import { truncate, width, wrap } from '../core/util/width';
@@ -85,13 +85,66 @@ export class Monitor {
   private confirmQuit = false;
   private closed = false;
 
+  private unsub?: () => void;
+
   constructor(
-    private orch: Orchestrator,
+    private api: HubApi,
+    /** Projeto mostrado. Com `[` e `]`, troca entre os projetos abertos no hub. */
+    private projectId: string,
     private workspace: string,
-    private onQuit: () => void,
+    /** Sair (q): o monitor fecha o projeto em foco; quem chamou decide o resto. */
+    private onQuit: (projectId: string) => void,
     /** Sem tmux: lembra o usuário de abrir o Claude em outro terminal. */
     private hint?: string,
   ) {}
+
+  /** Eventos do hub: só os do projeto em foco viram cards. */
+  private onHubEvent = (ev: HubEvent): void => {
+    if (ev.t === 'agent' && ev.projectId === this.projectId) this.onEvent({ agent: ev.agent, feed: ev.feed });
+    else if (ev.t === 'agent_removed' && ev.projectId === this.projectId) this.drop(ev.agentId);
+    else if (ev.t === 'projects' && ev.projects.length && !ev.projects.some((p) => p.id === this.projectId)) this.act(this.switchProject(1));
+    else if (ev.t === 'closing') this.onQuit(this.projectId);
+  };
+
+  /** Carrega os cards (e o feed) do projeto em foco. */
+  private async load(): Promise<void> {
+    const pid = this.projectId;
+    const agents = await this.api.agents(pid);
+    for (const a of agents) {
+      const feed = await this.api.feed(pid, a.id, 600).catch(() => []);
+      if (pid === this.projectId) this.onEvent({ agent: a, feed });
+    }
+  }
+
+  private drop(id: string): void {
+    this.cards.delete(id);
+    this.order = this.order.filter((i) => i !== id);
+    this.sel = Math.min(this.sel, Math.max(0, this.order.length - 1));
+    this.expanded = false;
+    this.schedule();
+  }
+
+  /** `[` e `]`: troca o projeto em foco (tela estreita: uma janela Agentes para todos). */
+  async switchProject(step: number): Promise<void> {
+    const list = await this.api.projects();
+    if (!list.length) return;
+    if (list.length < 2 && list[0].id === this.projectId) return this.flash('Só há um projeto aberto.');
+    const i = list.findIndex((p) => p.id === this.projectId);
+    const next = list[(i + step + list.length) % list.length];
+    this.projectId = next.id;
+    this.workspace = next.path;
+    this.cards.clear();
+    this.order = [];
+    this.sel = 0;
+    this.expanded = false;
+    await this.load();
+    this.render();
+  }
+
+  /** Ação no hub: o erro vira aviso na tela. */
+  private act(p: Promise<unknown>): void {
+    p.catch((e) => this.flash(String((e as Error).message)));
+  }
 
   /** Recebe os eventos do orquestrador. Todo texto (do agente ou da tarefa) passa pelo filtro antes da tela. */
   onEvent = (raw: AgentEvent): void => {
@@ -116,6 +169,8 @@ export class Monitor {
   start(): void {
     const out = process.stdout;
     out.write(`${ESC}?1049h${ESC}?25l`);
+    this.unsub = this.api.subscribe(this.onHubEvent);
+    this.act(this.load());
     emitKeypressEvents(process.stdin);
     if (process.stdin.isTTY) process.stdin.setRawMode(true);
     process.stdin.resume();
@@ -131,6 +186,7 @@ export class Monitor {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.tick);
+    this.unsub?.();
     process.stdin.off('keypress', this.onKey);
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
     process.stdout.write(`${ESC}0m${ESC}?25h${ESC}?1049l`);
@@ -180,6 +236,10 @@ export class Monitor {
     }
 
     const card = this.selected();
+    if (key.sequence === '[' || key.sequence === ']') {
+      this.act(this.switchProject(key.sequence === '[' ? -1 : 1));
+      return;
+    }
     switch (key.name) {
       case 'up':
       case 'k':
@@ -214,17 +274,15 @@ export class Monitor {
       case 'q':
         return this.quit(false);
       case 's':
-        if (card) this.safely(() => this.orch.stop(card.snap.id));
+        if (card) this.act(this.api.stop(this.projectId, card.snap.id));
+        break;
+      case 'r':
+        if (card) this.act(this.api.resume(this.projectId, card.snap.id));
         break;
       case 'x':
         if (card) {
-          this.safely(() => {
-            this.orch.dismiss(card.snap.id);
-            this.cards.delete(card.snap.id);
-            this.order = this.order.filter((i) => i !== card.snap.id);
-            this.sel = Math.min(this.sel, Math.max(0, this.order.length - 1));
-            this.expanded = false;
-          });
+          const id = card.snap.id;
+          this.act(this.api.archive(this.projectId, id).then(() => this.drop(id)));
         }
         break;
       case 'm':
@@ -232,7 +290,7 @@ export class Monitor {
           this.prompt = {
             label: `Mensagem para ${card.snap.name}: `,
             value: '',
-            onSubmit: (v) => this.safely(() => this.orch.continueAgent(card.snap.id, v)),
+            onSubmit: (v) => this.act(this.api.continueAgent(this.projectId, card.snap.id, v)),
           };
         }
         break;
@@ -245,7 +303,7 @@ export class Monitor {
               label: `Tarefa de ${name}: `,
               value: '',
               onSubmit: (task) => {
-                this.orch.spawn({ name, task, origin: 'user' }).catch((e) => this.flash(String(e.message)));
+                this.act(this.api.spawn(this.projectId, { name, task }));
               },
             };
             this.render();
@@ -258,8 +316,8 @@ export class Monitor {
       case 'i':
         // Junta tudo que terminou numa branch de integração e abre o revisor.
         this.flash('Juntando as branches…');
-        this.orch
-          .integrate({ verify: true })
+        this.api
+          .integrate(this.projectId, { verify: true })
           .then((r) =>
             this.flash(
               `Integração em ${r.branch}: ${r.merged.length} juntada(s)` +
@@ -273,14 +331,6 @@ export class Monitor {
     this.render();
   };
 
-  private safely(fn: () => void): void {
-    try {
-      fn();
-    } catch (e) {
-      this.flash((e as Error).message);
-    }
-  }
-
   private quit(force: boolean): void {
     // Conta também quem está esperando ou preparando: sair para todos eles.
     const active = [...this.cards.values()].filter((c) => isActive(c.snap.status));
@@ -288,7 +338,7 @@ export class Monitor {
       this.confirmQuit = true;
       return this.render();
     }
-    this.onQuit();
+    this.onQuit(this.projectId);
   }
 
   // ---------------------------------------------------------------- desenho

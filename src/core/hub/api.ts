@@ -1,7 +1,7 @@
 // HubApi: o que a TUI (monitor, abas, configurações) usa do hub. Tudo assíncrono: há uma implementação
 // no próprio processo (LocalHubApi) e outra pelo socket de controle (RemoteHubApi), com o mesmo contrato.
 import type { ZSettings } from '../settings/schema';
-import type { AgentSnapshot, BoardMessage, FeedItem } from '../types';
+import type { AgentSnapshot, BoardMessage, FeedItem, IntegrationResult } from '../types';
 
 export interface ProjectView {
   id: string;
@@ -116,6 +116,8 @@ export interface HubApi {
   continueAgent(projectId: string, agentId: string, message: string): Promise<AgentSnapshot>;
   /** Retoma um agente interrompido pela sessão do backend. */
   resume(projectId: string, agentId: string, message?: string): Promise<AgentSnapshot>;
+  /** Junta as branches dos concluídos numa branch nova de integração (e abre o revisor, com `verify`). */
+  integrate(projectId: string, opts?: { verify?: boolean; instructions?: string }): Promise<IntegrationResult>;
   /** Só esconde o card: worktree e branch ficam (quem apaga é a limpeza). */
   archive(projectId: string, agentId: string): Promise<void>;
 

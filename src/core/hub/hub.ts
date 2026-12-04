@@ -7,7 +7,7 @@ import type { AgentBackend, AgentRef, ExecutionTarget, GuardHook, McpEndpoint, W
 import { startMcpHost, type McpHost, type McpOptions } from '../mcp/server';
 import { loadSettings, saveSettings, zagentHome } from '../settings/store';
 import type { AgentId, ZSettings } from '../settings/schema';
-import { isActive, type AgentSnapshot, type BoardMessage, type FeedItem, type Settings, type WorkerPermission } from '../types';
+import { isActive, type AgentSnapshot, type BoardMessage, type FeedItem, type IntegrationResult, type Settings, type WorkerPermission } from '../types';
 import { secureDir } from '../util/secret';
 import type { ApprovalSource, ApprovalView, CleanPlan, CleanResult, DiffResult, HubApi, HubEvent, MergePreview, MergeResult, ProjectView } from './api';
 import { Project } from './project';
@@ -33,6 +33,8 @@ export interface HubOptions {
   guardHook?: (projectId: string, agent: AgentRef, ws: Workspace | null) => GuardHook | undefined;
   agentTools?: McpOptions['agentTools'];
   log?: (msg: string) => void;
+  /** Um projeto novo foi aberto (a aba dele aparece). */
+  onProjectOpened?: (project: ProjectView) => void | Promise<void>;
   /** Um projeto foi fechado (a aba dele some). */
   onProjectClosed?: (projectId: string) => void;
   /** Não sobrou nenhum projeto: a sessão acaba. */
@@ -198,6 +200,7 @@ export class Hub implements HubApi {
         this.cfg = saveSettings({ ...this.cfg.settings, projects: { recent } }, this.home);
       } catch { /* sem gravar os recentes: segue */ }
     }
+    await this.opts.onProjectOpened?.(this.view(p));
     this.emitProjects();
     return this.view(p);
   }
@@ -266,6 +269,10 @@ export class Hub implements HubApi {
 
   async resume(projectId: string, agentId: string, message?: string): Promise<AgentSnapshot> {
     return { ...this.writable(projectId).orch.resume(agentId, message) };
+  }
+
+  integrate(projectId: string, o?: { verify?: boolean; instructions?: string }): Promise<IntegrationResult> {
+    return this.writable(projectId).orch.integrate(o ?? {});
   }
 
   async archive(projectId: string, agentId: string): Promise<void> {

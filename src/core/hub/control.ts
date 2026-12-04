@@ -30,6 +30,7 @@ export const METHODS = {
   continueAgent: z.tuple([pid, aid, z.string().min(1).max(100_000)]),
   resume: z.tuple([pid, aid]).or(z.tuple([pid, aid, z.string().max(100_000)])),
   archive: z.tuple([pid, aid]),
+  integrate: z.tuple([pid]).or(z.tuple([pid, z.object({ verify: z.boolean().optional(), instructions: z.string().max(20_000).optional() }).strict()])),
   diff: z.tuple([pid, aid]),
   mergePreview: z.tuple([pid, aid]),
   merge: z.tuple([pid, aid]),

@@ -2,7 +2,7 @@
 import { connect, type Socket } from 'node:net';
 import type { McpEndpoint } from '../backends/types';
 import type { AgentId, ZSettings } from '../settings/schema';
-import type { AgentSnapshot, BoardMessage, FeedItem } from '../types';
+import type { AgentSnapshot, BoardMessage, FeedItem, IntegrationResult } from '../types';
 import type { ApprovalView, CleanPlan, CleanResult, DiffResult, HubApi, HubEvent, MergePreview, MergeResult, ProjectView } from './api';
 import { MAX_LINE, type Method } from './control';
 
@@ -94,6 +94,7 @@ export class RemoteHubApi implements HubApi {
   stop = (p: string, a: string) => this.call<AgentSnapshot>('stop', p, a);
   continueAgent = (p: string, a: string, msg: string) => this.call<AgentSnapshot>('continueAgent', p, a, msg);
   resume = (p: string, a: string, msg?: string) => this.call<AgentSnapshot>('resume', ...(msg === undefined ? [p, a] : [p, a, msg]));
+  integrate = (p: string, o?: { verify?: boolean; instructions?: string }) => this.call<IntegrationResult>('integrate', ...(o ? [p, o] : [p]));
   archive = (p: string, a: string) => this.call<void>('archive', p, a);
   diff = (p: string, a: string) => this.call<DiffResult>('diff', p, a);
   mergePreview = (p: string, a: string) => this.call<MergePreview>('mergePreview', p, a);
