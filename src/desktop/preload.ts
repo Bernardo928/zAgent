@@ -28,7 +28,7 @@ const api = {
     stop: (id: string) => ipcRenderer.invoke('agents:stop', id),
     continue: (id: string, msg: string) => ipcRenderer.invoke('agents:continue', id, msg),
     dismiss: (id: string) => ipcRenderer.invoke('agents:dismiss', id),
-    openFolder: (path: string) => ipcRenderer.invoke('agents:open-folder', path),
+    openFolder: (id: string) => ipcRenderer.invoke('agents:open-folder', id),
     onEvent: on('agents:event'),
   },
 };

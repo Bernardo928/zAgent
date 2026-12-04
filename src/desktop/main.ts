@@ -1,13 +1,14 @@
 // Processo principal do Electron: janela, terminal do Claude principal, agentes e servidor MCP.
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import * as pty from 'node-pty';
+import { z } from 'zod';
 import { claudeAvailable, claudeBin, ptyCommand } from '../core/backends/resolveBin';
 import { startMcpServer, type McpHandle } from '../core/mcp/server';
 import { Orchestrator } from '../core/orchestrator/orchestrator';
-import type { Settings } from '../core/types';
+import { isActive, type Settings } from '../core/types';
 import { MAIN_PROMPT, MAIN_ALLOWED_TOOLS, mcpConfigJson } from '../core/orchestrator/prompts';
 import { secureDir, writeSecret } from '../core/util/secret';
 
@@ -25,6 +26,17 @@ const DEFAULTS: Settings = {
   isolate: true,
 };
 let settings: Settings = { ...DEFAULTS };
+
+/** O que a interface pode mudar. A pasta do projeto só muda pelo diálogo do sistema (workspace:pick). */
+const SettingsPatch = z
+  .strictObject({
+    workerPermission: z.enum(['safe', 'standard', 'full']),
+    workerModel: z.string().regex(/^[\w.:/@[\]-]{0,200}$/),
+    workerAgent: z.enum(['claude', 'opencode']),
+    maxConcurrent: z.number().int().min(1).max(12),
+    isolate: z.boolean(),
+  })
+  .partial();
 
 function loadSettings(): void {
   try {
@@ -120,6 +132,29 @@ function createWindow(): void {
     if (/^https?:/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  // A interface é uma página só: nada de navegar para outro lugar (um link no texto de um agente, por exemplo).
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  // Fechar com agentes sem terminar (inclusive esperando ou preparando) pede confirmação.
+  let confirmed = false;
+  win.on('close', (e) => {
+    const active = orch.list().filter((a) => isActive(a.status)).length;
+    if (confirmed || !active || !win) return;
+    e.preventDefault();
+    void dialog
+      .showMessageBox(win, {
+        type: 'warning',
+        buttons: ['Continuar no zAgent', 'Parar todos e sair'],
+        defaultId: 0,
+        cancelId: 0,
+        message: `${active} agente(s) ainda não terminaram.`,
+        detail: 'Sair para todos eles. O trabalho já commitado fica nas branches.',
+      })
+      .then((r) => {
+        if (r.response !== 1) return;
+        confirmed = true;
+        win?.close();
+      });
+  });
 }
 
 function registerIpc(): void {
@@ -130,11 +165,23 @@ function registerIpc(): void {
     mcpUrl: mcp?.url,
   }));
   ipcMain.handle('settings:get', () => settings);
-  ipcMain.handle('settings:set', (_e, patch: Partial<Settings>) => {
-    const workspaceChanged = patch.workspace && patch.workspace !== settings.workspace;
+  ipcMain.handle('settings:set', async (_e, raw: unknown) => {
+    const patch = SettingsPatch.parse(raw);
+    // "full" deixa os agentes rodarem qualquer comando sem checagem: só liga com a confirmação daqui,
+    // nunca só com um pedido da interface.
+    if (patch.workerPermission === 'full' && settings.workerPermission !== 'full') {
+      const r = await dialog.showMessageBox(win!, {
+        type: 'warning',
+        buttons: ['Cancelar', 'Liberar tudo'],
+        defaultId: 0,
+        cancelId: 0,
+        message: 'Liberar todos os comandos para os agentes?',
+        detail: 'No modo total os agentes rodam qualquer comando de shell sem nenhuma checagem, inclusive fora da pasta deles.',
+      });
+      if (r.response !== 1) delete patch.workerPermission;
+    }
     settings = { ...settings, ...patch };
     saveSettings();
-    if (workspaceChanged) startMainClaude();
     return settings;
   });
   ipcMain.handle('workspace:pick', async () => {
@@ -161,7 +208,12 @@ function registerIpc(): void {
   ipcMain.handle('agents:stop', (_e, id: string) => orch.stop(id));
   ipcMain.handle('agents:continue', (_e, id: string, msg: string) => orch.continueAgent(id, msg));
   ipcMain.handle('agents:dismiss', (_e, id: string) => orch.dismiss(id));
-  ipcMain.handle('agents:open-folder', (_e, path: string) => shell.openPath(path));
+  // Só a pasta (worktree) de um agente conhecido: a interface nunca manda um caminho.
+  ipcMain.handle('agents:open-folder', (_e, id: unknown) => {
+    const a = orch.list().find((x) => x.id === id);
+    if (!a?.isolated) throw new Error('Este agente não tem uma pasta própria.');
+    return shell.openPath(a.cwd);
+  });
 }
 
 app.whenReady().then(async () => {
@@ -172,6 +224,8 @@ app.whenReady().then(async () => {
     join(app.getPath('userData'), 'run'),
   );
   mcp = await startMcpServer(orch);
+  // A interface não pede câmera, microfone, notificações etc.; só copiar texto (botão de merge).
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'clipboard-sanitized-write'));
   if (process.env.ZAGENT_DEBUG_MCP_FILE) {
     writeFileSync(process.env.ZAGENT_DEBUG_MCP_FILE, JSON.stringify({ url: mcp.url, token: mcp.token }));
   }

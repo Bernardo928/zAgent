@@ -227,7 +227,7 @@ function renderCard(c: CardState): void {
       <button class="btn small danger" data-act="stop">${icon('stop')}Parar</button>`;
   } else {
     foot.innerHTML = `<span class="diffstat" title="${esc(a.diffStat ?? '')}">${esc(a.diffStat ?? (a.status === 'done' ? 'Concluído' : a.error ?? ''))}</span>
-      <button class="btn ghost small icon-only" data-act="folder" title="Abrir a pasta do agente">${icon('folder')}</button>
+      ${a.isolated ? `<button class="btn ghost small icon-only" data-act="folder" title="Abrir a pasta do agente">${icon('folder')}</button>` : ''}
       ${a.branch ? `<button class="btn ghost small icon-only" data-act="copy" title="Copiar o comando de merge">${icon('copy')}</button>` : ''}
       <button class="btn small" data-act="message" title="Continuar a conversa com este agente">${icon('message')}Mensagem</button>
       <button class="btn ghost small icon-only" data-act="dismiss" title="Fechar card (o worktree continua)">${icon('close')}</button>`;
@@ -298,7 +298,7 @@ function onCardAction(c: CardState, e: Event): void {
       api.agents.stop(a.id);
       break;
     case 'folder':
-      api.agents.openFolder(a.cwd);
+      api.agents.openFolder(a.id);
       break;
     case 'copy':
       navigator.clipboard.writeText(`git merge --no-ff ${a.branch}`);
