@@ -33,6 +33,9 @@ export interface Unwrapped {
   unparsable?: string;
 }
 
+/** Caminhos que são o próprio stdin. */
+export const STDIN = /^\/(dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)$/;
+
 export const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'yash', 'fish', 'rbash']);
 
 /** Nome-base do comando: /usr/bin/RM.exe → rm. */
@@ -68,6 +71,31 @@ function pulaOpcoes(w: Word[], i: number, comArg: string, longComArg: string[] =
     i += proximo ? 2 : 1;
   }
   return i;
+}
+
+/** Valor de -c X / --call X / --call=X numa lista de opções. */
+function valorLongo(ops: string[], nomes: string[]): string | undefined {
+  for (let j = 0; j < ops.length; j++) {
+    if (nomes.includes(ops[j])) return ops[j + 1] ?? '';
+    for (const n of nomes) if (n.startsWith('--') && ops[j].startsWith(n + '=')) return ops[j].slice(n.length + 1);
+  }
+  return undefined;
+}
+
+/** --prefix X / --dir X / -C X dos gerenciadores de pacote: a pasta onde o comando roda. */
+function prefixo(ops: string[], ws: Word[], cwd: Word[]) {
+  for (let j = 0; j < ops.length; j++) {
+    if (/^(--prefix|--dir|--cwd|-C)$/.test(ops[j]) && ws[j + 1]) cwd.push(ws[j + 1]);
+    const m = /^--(prefix|dir|cwd)=([\s\S]*)$/.exec(ops[j]);
+    if (m) cwd.push(lit(m[2], ws[j].dyn));
+  }
+}
+
+/** Tira a versão do nome do pacote: rimraf@5 → rimraf, @scope/x@1 → @scope/x. */
+function semVersao(ws: Word[]): Word[] {
+  if (!ws.length) return ws;
+  const v = ws[0].value.replace(/^(@?[^@]+)@[^/]*$/, '$1').replace(/^@[^/]+\//, '');
+  return [{ ...ws[0], value: v }, ...ws.slice(1)];
 }
 
 function embute(text: string, via: string, cwd: Word[]): Embedded {
@@ -298,14 +326,95 @@ export function unwrap(words: Word[]): Unwrapped {
         i = pulaOpcoes(w, 1, 'ugGlsw', ['user', 'group', 'supp-group', 'shell', 'whitelist-environment']);
         break;
       }
-      case 'trap':
-        // trap 'comando' SINAL: o texto roda depois, no mesmo shell
-        if (w[1] && !/^-[lp]?$/.test(a[1]) && a[1] !== '') {
+      case 'trap': {
+        // trap [--] 'comando' SINAL: o texto roda depois, no mesmo shell
+        const t = a[1] === '--' ? 2 : 1;
+        if (w[t] && !/^-[lp]?$/.test(a[t]) && a[t] !== '') {
           u.via.push('trap');
-          if (w[1].dyn) u.unparsable = 'trap com variável';
-          else u.scripts.push(emb(a[1], 'trap'));
+          if (w[t].dyn) u.unparsable = 'trap com variável';
+          else u.scripts.push(emb(a[t], 'trap'));
         }
         return u;
+      }
+      case 'alias':
+        // alias x='…': o corpo roda quando x for chamado (o próprio alias já é perigoso nas regras)
+        for (const x of w.slice(1)) {
+          const m = /^[^=\s]+=([\s\S]*)$/.exec(x.value);
+          if (m) u.scripts.push(emb(m[1], 'alias'));
+        }
+        return fim();
+      case 'npx':
+      case 'bunx':
+      case 'pnpx': {
+        // npx [opções] pacote[@versão] args: roda o binário do pacote
+        i = pulaOpcoes(w, 1, 'pc', ['package', 'call', 'cache', 'userconfig', 'prefix']);
+        const c = valorLongo(a.slice(1, i), ['-c', '--call']);
+        if (c !== undefined) {
+          u.via.push(nome);
+          u.scripts.push(emb(c, `${nome} -c`));
+          return u;
+        }
+        prefixo(a.slice(1, i), w.slice(1, i), cwd);
+        w = semVersao(w.slice(i));
+        u.via.push(nome);
+        continue;
+      }
+      case 'npm':
+      case 'pnpm':
+      case 'yarn': {
+        // npm [--prefix X] exec|x [opções] [--] cmd args; pnpm exec|dlx; yarn dlx|exec
+        let j = 1;
+        while (j < w.length && a[j].startsWith('-')) j += /^--(prefix|dir|cwd|userconfig|workspace|filter)$/.test(a[j]) || a[j] === '-C' || a[j] === '-w' ? 2 : 1;
+        const sub = a[j] ?? '';
+        const runner = nome === 'npm' ? /^(exec|x)$/.test(sub) : nome === 'pnpm' ? /^(exec|dlx|x)$/.test(sub) : /^(dlx|exec)$/.test(sub);
+        if (!runner) return fim();
+        prefixo(a.slice(1, j), w.slice(1, j), cwd);
+        let k = pulaOpcoes(w, j + 1, 'pc', ['package', 'call', 'workspace', 'filter']);
+        const c = valorLongo(a.slice(j + 1, k), ['-c', '--call']);
+        if (c !== undefined) {
+          u.via.push(`${nome} ${sub}`);
+          u.scripts.push(emb(c, `${nome} ${sub} -c`));
+          return u;
+        }
+        // "npm exec rm -- -rf /": o primeiro "--" depois do comando separa os argumentos dele
+        const resto = w.slice(k);
+        const dd = resto.findIndex((x, n) => n > 0 && x.value === '--');
+        w = semVersao(dd > 0 ? [...resto.slice(0, dd), ...resto.slice(dd + 1)] : resto);
+        u.via.push(`${nome} ${sub}`);
+        continue;
+      }
+      case 'tmux': {
+        // tmux new/split-window/… [opções] [comando]: o comando roda num shell
+        const j = pulaOpcoes(w, 1, 'LSfc', []);
+        const sub = a[j] ?? '';
+        if (!/^(new|new-session|new-window|neww|split-window|splitw|respawn-pane|respawnp|respawn-window|respawnw|run-shell|run)$/.test(sub)) return fim();
+        const k = pulaOpcoes(w, j + 1, 'cefFnstxylpT', []);
+        const resto = w.slice(k);
+        if (!resto.length) return u;
+        u.via.push(`tmux ${sub}`);
+        if (resto.length === 1) {
+          u.scripts.push(emb(resto[0].value, `tmux ${sub}`));
+          return u;
+        }
+        w = resto;
+        continue;
+      }
+      case 'source':
+      case '.':
+        // source /dev/stdin: lê o script do stdin
+        return fim({ shellStdin: STDIN.test(a[1] ?? '') || a[1] === '-' });
+      case 'at':
+      case 'batch':
+        // lê os comandos do stdin (ou de -f arquivo)
+        return fim({ shellStdin: true });
+      case 'awk':
+      case 'gawk':
+      case 'mawk':
+      case 'nawk': {
+        // system("…") com texto literal: o texto roda num shell
+        for (const x of w.slice(1)) for (const m of x.value.matchAll(/system\s*\(\s*"((?:[^"\\]|\\.)*)"\s*\)/g)) u.scripts.push(emb(m[1].replace(/\\(.)/g, '$1'), `${nome} system`));
+        return fim();
+      }
       case 'eval':
         u.via.push('eval');
         if (w.slice(1).some((x) => x.dyn)) u.unparsable = 'eval com variável';
@@ -331,7 +440,7 @@ export function unwrap(words: Word[]): Unwrapped {
           if (j < w.length) u.scripts.push(emb(a[j], nome + ' -c'));
           return u;
         }
-        return fim({ shellStdin: stdin || j >= w.length });
+        return fim({ shellStdin: stdin || j >= w.length || STDIN.test(a[j]) });
       }
     }
     u.via.push(nome);
