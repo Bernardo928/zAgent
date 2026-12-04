@@ -24,6 +24,8 @@ export class TerminalTarget implements ExecutionTarget {
       cwd: ws.cwd,
       env: { ...process.env, ...launch.env, PWD: ws.cwd, ZAGENT_AGENT: agent.name },
       stdio: ['pipe', 'pipe', 'pipe'],
+      // Grupo de processos próprio: parar o agente para também o que ele abriu (testes, servidores…).
+      detached: process.platform !== 'win32',
     });
     // O processo pode sair antes de ler o prompt (EPIPE): não derruba o zAgent.
     proc.stdin?.on('error', () => {});
@@ -32,13 +34,22 @@ export class TerminalTarget implements ExecutionTarget {
   }
 
   stop(proc: ChildProcess): void {
-    if (proc.pid == null) return;
+    const pid = proc.pid;
+    if (pid == null) return;
     if (process.platform === 'win32') {
-      execFile('taskkill', ['/pid', String(proc.pid), '/T', '/F'], () => {});
-    } else {
-      proc.kill('SIGTERM');
-      setTimeout(() => proc.exitCode === null && proc.kill('SIGKILL'), 3000).unref();
+      execFile('taskkill', ['/pid', String(pid), '/T', '/F'], () => {});
+      return;
     }
+    // O grupo inteiro (-pid); se ele já não existe, só o processo.
+    const kill = (sig: NodeJS.Signals) => {
+      try {
+        process.kill(-pid, sig);
+      } catch {
+        proc.kill(sig);
+      }
+    };
+    kill('SIGTERM');
+    setTimeout(() => kill('SIGKILL'), 3000).unref();
   }
 
   collect(ws: Workspace, agent: AgentRef): Promise<boolean> {
