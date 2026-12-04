@@ -121,28 +121,30 @@ export function getTheme(name?: string): Theme {
 const BOLD0: ReadonlySet<Role> = new Set(['accent', 'warn', 'interrupted', 'error', 'danger', 'catastrophic', 'selection']);
 
 /**
- * Um estilo pronto por papel em cada nível (seção 2.5):
+ * Estilo de um papel em cada nível (seção 2.5):
  *  - 3: RGB; 2: índice 256 da tabela; `bg`, `surface` e `selection` pintam fundo
  *    (`selection` também põe a letra em `fg`);
  *  - 1: cor ANSI da coluna 16; fundo não pinta, `surface` vira inverso e `selection` negrito;
  *  - 0: só atributos; `catastrophic` é negrito e inverso.
  * `catastrophic` é sempre negrito.
  */
+export function roleStyle(theme: Theme, level: ColorLevel, r: Role): Style {
+  const ink = (x: Role) => (level === 3 ? theme.rgb[x] : level === 2 ? theme.c256[x] : theme.c16[x] < 0 ? undefined : theme.c16[x]);
+  const back = r === 'bg' || r === 'surface' || r === 'selection';
+  if (level >= 2) {
+    if (back) return r === 'selection' ? { fg: ink('fg'), bg: ink(r) } : { bg: ink(r) };
+    return { fg: ink(r), bold: r === 'catastrophic' };
+  }
+  if (r === 'surface') return { inverse: true };
+  if (r === 'bg') return {};
+  if (r === 'selection') return { bold: true };
+  if (level === 1) return { fg: ink(r), bold: r === 'catastrophic' };
+  return { bold: BOLD0.has(r), inverse: r === 'catastrophic' };
+}
+
+/** Um estilo pronto por papel (veja `roleStyle`). */
 export function styles(theme: Theme, level: ColorLevel): Record<Role, Paint> {
-  const ink = (r: Role) => (level === 3 ? theme.rgb[r] : level === 2 ? theme.c256[r] : theme.c16[r] < 0 ? undefined : theme.c16[r]);
-  const spec = (r: Role): Style => {
-    const back = r === 'bg' || r === 'surface' || r === 'selection';
-    if (level >= 2) {
-      if (back) return r === 'selection' ? { fg: ink('fg'), bg: ink(r) } : { bg: ink(r) };
-      return { fg: ink(r), bold: r === 'catastrophic' };
-    }
-    if (r === 'surface') return { inverse: true };
-    if (r === 'bg') return {};
-    if (r === 'selection') return { bold: true };
-    if (level === 1) return { fg: ink(r), bold: r === 'catastrophic' };
-    return { bold: BOLD0.has(r), inverse: r === 'catastrophic' };
-  };
-  return Object.fromEntries(ROLES.map((r) => [r, paint(spec(r), level)])) as Record<Role, Paint>;
+  return Object.fromEntries(ROLES.map((r) => [r, paint(roleStyle(theme, level, r), level)])) as Record<Role, Paint>;
 }
 
 const TMUX16 = [
