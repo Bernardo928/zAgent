@@ -2,14 +2,14 @@
 // Protocolo: uma mensagem JSON por linha, até 1 MiB.
 //   pedido:   { id, m, a: [...] }          resposta: { id, ok: true, r } | { id, ok: false, e }
 //   evento:   { ev: HubEvent }              (depois de { m: 'subscribe' })
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { SettingsSchema } from '../settings/schema';
-import { secureDir } from '../util/secret';
+import { secureDir, tokenEquals } from '../util/secret';
 import type { HubEvent } from './api';
 import type { Hub } from './hub';
 
@@ -55,25 +55,53 @@ export const METHODS = {
 } as const;
 
 export type Method = keyof typeof METHODS;
+
+/**
+ * Escopo do token. `full`: tudo (monitores). `main`: só o que o invólucro do agente principal e o
+ * `zagent open`/`claude` precisam; nada de aprovar comandos, mudar configurações ou mexer em agentes.
+ */
+export type Scope = 'full' | 'main';
+const MAIN_SCOPE = new Set<string>(['ping', 'hubInfo', 'mainEndpoint', 'mainExited', 'openProject']);
+const Auth = z.object({ id: z.number().int(), m: z.literal('auth'), a: z.tuple([z.string().min(1).max(200)]) }).strict();
 const Request = z.object({ id: z.number().int(), m: z.string().max(64), a: z.array(z.unknown()).max(8).default([]) }).strict();
 
 export interface ControlServer {
   path: string;
+  /** Token de escopo total (só para os monitores; nunca no ambiente de um agente). */
+  token: string;
+  /** Token de escopo restrito (invólucro do principal, `zagent open`, `zagent claude`). */
+  mainToken: string;
   close(): void;
 }
 
-function serve(hub: Hub, sock: Socket): void {
+function serve(hub: Hub, sock: Socket, tokens: Record<Scope, string>): void {
   let buf = '';
   let unsub: (() => void) | undefined;
+  let scope: Scope | null = null;
   const send = (obj: unknown) => {
     if (!sock.destroyed) sock.write(JSON.stringify(obj) + '\n');
   };
   const handle = async (line: string) => {
     let id = -1;
     try {
-      const req = Request.parse(JSON.parse(line));
+      const raw = JSON.parse(line);
+      if (scope === null) {
+        // Primeira mensagem: { m: 'auth', a: [token] }. Sem ela (ou com token errado), a conexão cai.
+        const auth = Auth.safeParse(raw);
+        const got = auth.success ? auth.data.a[0] : '';
+        scope = tokenEquals(got, tokens.full) ? 'full' : tokenEquals(got, tokens.main) ? 'main' : null;
+        if (!scope) {
+          send({ id: auth.success ? auth.data.id : -1, ok: false, e: 'não autorizado' });
+          sock.destroy();
+          return;
+        }
+        send({ id: auth.data!.id, ok: true, r: scope });
+        return;
+      }
+      const req = Request.parse(raw);
       id = req.id;
       if (!Object.hasOwn(METHODS, req.m)) throw new Error(`método desconhecido: ${req.m}`);
+      if (scope !== 'full' && !MAIN_SCOPE.has(req.m)) throw new Error(`não autorizado: ${req.m}`);
       const m = req.m as Method;
       const args = METHODS[m].parse(req.a) as unknown[];
       let r: unknown;
@@ -82,7 +110,7 @@ function serve(hub: Hub, sock: Socket): void {
           r = 'pong';
           break;
         case 'hubInfo':
-          r = { hubId: hub.hubId, pid: process.pid, mainAgent: hub.mainAgent, policy: hub.policy };
+          r = { hubId: hub.hubId, pid: process.pid, mainAgent: hub.mainAgent, policy: hub.policy, approvalTimeoutSec: hub.settings.guard.approvalTimeoutSec };
           break;
         case 'subscribe':
           unsub ??= hub.subscribe((ev: HubEvent) => send({ ev }));
@@ -161,7 +189,8 @@ export async function startControl(hub: Hub, runDir: string): Promise<ControlSer
   secureDir(runDir);
   const path = controlSocketPath(runDir, hub.hubId);
   rmSync(path, { force: true });
-  const server: Server = createServer((s) => serve(hub, s));
+  const tokens: Record<Scope, string> = { full: randomBytes(24).toString('hex'), main: randomBytes(24).toString('hex') };
+  const server: Server = createServer((s) => serve(hub, s, tokens));
   await new Promise<void>((res, rej) => {
     server.once('error', rej);
     server.listen(path, () => res());
@@ -169,6 +198,8 @@ export async function startControl(hub: Hub, runDir: string): Promise<ControlSer
   chmodSync(path, 0o600);
   return {
     path,
+    token: tokens.full,
+    mainToken: tokens.main,
     close: () => {
       server.close();
       rmSync(path, { force: true });

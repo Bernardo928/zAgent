@@ -34,12 +34,15 @@ export class RemoteHubApi implements HubApi {
     sock.on('error', () => {});
   }
 
-  static connect(path: string): Promise<RemoteHubApi> {
-    return new Promise((res, rej) => {
+  /** Conecta e se autentica com o token (escopo total ou restrito). Token errado: rejeita. */
+  static async connect(path: string, token: string): Promise<RemoteHubApi> {
+    const api = await new Promise<RemoteHubApi>((res, rej) => {
       const s = connect(path);
       s.once('connect', () => res(new RemoteHubApi(s)));
       s.once('error', rej);
     });
+    await api.call('auth' as Method, token);
+    return api;
   }
 
   private onLine(line: string): void {
@@ -82,7 +85,7 @@ export class RemoteHubApi implements HubApi {
     return () => this.listeners.delete(cb);
   }
 
-  hubInfo = () => this.call<{ hubId: string; pid: number; mainAgent: AgentId; policy: 'review' | 'ask' | 'auto' }>('hubInfo');
+  hubInfo = () => this.call<{ hubId: string; pid: number; mainAgent: AgentId; policy: 'review' | 'ask' | 'auto'; approvalTimeoutSec: number }>('hubInfo');
   mainEndpoint = (projectId: string) => this.call<McpEndpoint & { cwd: string }>('mainEndpoint', projectId);
   mainExited = (projectId: string) => this.call<boolean>('mainExited', projectId);
 

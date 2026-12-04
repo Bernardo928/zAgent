@@ -99,7 +99,7 @@ test('socket de controle: RemoteHubApi, validação, limite de tamanho, 0600', {
   const ctl = await startControl(hub, hub.runDir);
   assert.equal(statSync(ctl.path).mode & 0o777, 0o600);
   assert.equal(statSync(hub.runDir).mode & 0o777, 0o700);
-  const api = await RemoteHubApi.connect(ctl.path);
+  const api = await RemoteHubApi.connect(ctl.path, ctl.token);
   const events: string[] = [];
   api.subscribe((ev) => events.push(ev.t));
   const p = await api.openProject(repo());
@@ -160,4 +160,34 @@ test('fechar o projeto deixa os agentes interrompidos; reabrir mostra e retoma',
   await assert.rejects(hub3.spawn(p3.id, { name: 'n', task: 't' }), /só leitura/);
   await hub3.close();
   await hub2.close();
+});
+
+test('socket de controle exige token; o token restrito não aprova comandos nem muda configurações', { skip: !posix }, async () => {
+  const hub = await startLocalHub({ home: home(), approvals: { pending: () => [], answer: () => true, onChange: () => () => {} } });
+  const ctl = await startControl(hub, hub.runDir);
+  await assert.rejects(RemoteHubApi.connect(ctl.path, 'errado'), /não autorizado/);
+  // Sem auth: o primeiro pedido derruba a conexão.
+  const raw = await new Promise<string>((res) => {
+    const s = connect(ctl.path);
+    let out = '';
+    s.setEncoding('utf8');
+    s.on('data', (d) => (out += d));
+    s.on('close', () => res(out));
+    s.on('error', () => {});
+    s.write(JSON.stringify({ id: 1, m: 'answerApproval', a: ['x', true] }) + '\n');
+  });
+  assert.match(raw, /não autorizado/);
+  const main = await RemoteHubApi.connect(ctl.path, ctl.mainToken);
+  const p = await main.openProject(repo());
+  assert.match((await main.mainEndpoint(p.id)).url, /\/mcp$/);
+  assert.equal((await main.hubInfo()).approvalTimeoutSec, 600);
+  for (const call of [() => main.answerApproval('x', true), () => main.saveSettings((undefined as never)), () => main.getSettings(), () => main.projects(), () => main.agents(p.id)]) {
+    await assert.rejects(call(), /não autorizado/);
+  }
+  const full = await RemoteHubApi.connect(ctl.path, ctl.token);
+  assert.equal(await full.answerApproval('x', true), true);
+  main.close();
+  full.close();
+  ctl.close();
+  await hub.close();
 });

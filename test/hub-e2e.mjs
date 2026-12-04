@@ -50,7 +50,7 @@ const alive = (s) => spawnSync('tmux', ['has-session', '-t', s], { stdio: 'ignor
 async function startHub(name, project, extra = []) {
   const ready = join(home, `ready-${name}.json`);
   const child = spawn(process.execPath, [cli, 'hub', '--session', name, '--open', project, '--ready-file', ready, '--agent', 'claude', '--layout', 'wide', ...extra], {
-    env: { ...env, ZAGENT_COLS: '160', ZAGENT_ROWS: '45' },
+    env: { ...env, ZAGENT_COLS: '160', ZAGENT_ROWS: '45', ZAGENT_E2E_TOKEN: '1' },
     stdio: 'ignore',
   });
   sessions.push(name);
@@ -59,7 +59,7 @@ async function startHub(name, project, extra = []) {
 }
 
 /** Cliente mínimo do socket de controle (JSON por linha). */
-async function control(sock) {
+async function control({ sock, token }) {
   const s = connect(sock);
   await new Promise((r, j) => (s.once('connect', r), s.once('error', j)));
   let buf = '';
@@ -80,13 +80,14 @@ async function control(sock) {
       }
     }
   });
-  const call = (m, ...a) =>
+  const call0 = (m, ...a) =>
     new Promise((res, rej) => {
       const id = ++seq;
       waiting.set(id, (r) => (r.ok ? res(r.r) : rej(new Error(r.e))));
       s.write(JSON.stringify({ id, m, a }) + '\n');
     });
-  return { call, events, close: () => s.end() };
+  await call0('auth', token);
+  return { call: call0, events, close: () => s.end() };
 }
 
 async function mcp(ep) {
@@ -101,7 +102,7 @@ try {
   const b = repo('zagent-hub-b-');
   const S = 'zagent-hube2e-' + process.pid;
   const { info } = await startHub(S, a, ['--max', '1']);
-  const ctl = await control(info.sock);
+  const ctl = await control(info);
   await ctl.call('subscribe');
   const pa = (await ctl.call('projects'))[0];
   const pb = await ctl.call('openProject', b);
@@ -158,7 +159,7 @@ try {
   const c = repo('zagent-hub-c-');
   const S2 = 'zagent-hube2e2-' + process.pid;
   const h2 = await startHub(S2, c);
-  const ctl2 = await control(h2.info.sock);
+  const ctl2 = await control(h2.info);
   const pc = (await ctl2.call('projects'))[0];
   const cc = await mcp(await ctl2.call('mainEndpoint', pc.id));
   await cc.callTool({ name: 'spawn_agents', arguments: { agents: [{ name: 'longo', task: 'tarefa lento demorada' }] } });
@@ -183,7 +184,7 @@ try {
 
   const S3 = 'zagent-hube2e3-' + process.pid;
   const h3 = await startHub(S3, c);
-  const ctl3 = await control(h3.info.sock);
+  const ctl3 = await control(h3.info);
   const [old] = await ctl3.call('agents', pc.id);
   check(await until(() => !isAlive(orphan), 5000), 'hub novo matou o worker órfão');
   check(old?.status === 'interrupted', `depois da queda o agente aparece como interrompido (${old?.status})`);

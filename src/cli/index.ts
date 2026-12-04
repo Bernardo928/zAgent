@@ -1,5 +1,6 @@
 // zagent (CLI): um hub por sessão do tmux com vários projetos em abas; agente principal, shell e monitor por projeto.
 import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, openSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { backend } from '../core/backends/registry';
@@ -75,6 +76,8 @@ interface Parsed {
   project?: string;
   session?: string;
   openPath?: string;
+  /** Arquivo de uso único com o token do socket de controle (lido e apagado na hora). */
+  tokenFile?: string;
   extra: string[];
 }
 
@@ -188,6 +191,9 @@ function parse(argv: string[]): Parsed {
       case '--session':
         out.session = val();
         break;
+      case '--token-file':
+        out.tokenFile = val();
+        break;
       case '--open':
         out.openPath = resolve(val());
         break;
@@ -238,17 +244,48 @@ function findHub(): HubInfo | null {
   return hubs.find((h) => h.sock === env) ?? hubs[0] ?? null;
 }
 
+/** Token de escopo restrito do hub (arquivo 0600 em run/; o hub-*.json não leva token). */
+const mainTokenFile = (hubId: string) => join(RUN, `hub-${hubId}.main.token`);
+
 async function connectHub(): Promise<RemoteHubApi | null> {
   const h = findHub();
   if (!h) return null;
-  return RemoteHubApi.connect(h.sock).catch(() => null);
+  let token = '';
+  try {
+    token = readFileSync(mainTokenFile(h.hubId), 'utf8').trim();
+  } catch {
+    return null;
+  }
+  return RemoteHubApi.connect(h.sock, token).catch(() => null);
+}
+
+/**
+ * Token num arquivo de uso único (0600): o painel recebe só o caminho e apaga o arquivo ao ler.
+ * Assim o token nunca vai para o ambiente nem fica parado no disco.
+ */
+function oneTimeToken(token: string): string {
+  const path = join(RUN, `tok-${randomBytes(12).toString('hex')}`);
+  writeSecret(path, token);
+  return path;
+}
+
+/** Lê e apaga o arquivo de token de uso único. */
+function takeToken(path: string | undefined): string {
+  if (!path) die('uso interno: falta --token-file');
+  try {
+    return readFileSync(path, 'utf8').trim();
+  } catch {
+    return die('Token do zAgent já usado ou inexistente.');
+  } finally {
+    rmSync(path, { force: true });
+  }
 }
 
 /** Variáveis que os painéis do tmux precisam herdar (o servidor do tmux pode ter outro ambiente). */
 function paneEnv(sock: string, session: string): Record<string, string> {
   const env: Record<string, string> = { ZAGENT_HUB_SOCK: sock, ZAGENT_TMUX_SESSION: session };
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && (/^ZAGENT_/.test(k) || /^FAKE_CLAUDE_/.test(k) || k === 'COLORTERM')) env[k] ??= v;
+    if (v !== undefined && ((/^ZAGENT_/.test(k) && k !== 'ZAGENT_E2E_TOKEN') || /^FAKE_CLAUDE_/.test(k) || k === 'COLORTERM')) env[k] ??= v;
   }
   return env;
 }
@@ -276,7 +313,10 @@ async function hostHub(p: Parsed, hooks: { ui?: TmuxUi; onEmpty: () => void }) {
   const ctl = process.platform === 'win32' ? null : await startControl(hub, RUN);
   const infoFile = join(RUN, `hub-${hub.hubId}.json`);
   const info: HubInfo = { hubId: hub.hubId, pid: process.pid, sock: ctl?.path ?? '', session: hooks.ui?.session, startedAt: Date.now() };
-  if (ctl) writeSecret(infoFile, JSON.stringify(info));
+  if (ctl) {
+    writeSecret(infoFile, JSON.stringify(info));
+    writeSecret(mainTokenFile(hub.hubId), ctl.mainToken);
+  }
   let closing = false;
   const close = async (): Promise<void> => {
     if (closing) return;
@@ -284,6 +324,7 @@ async function hostHub(p: Parsed, hooks: { ui?: TmuxUi; onEmpty: () => void }) {
     await hub.close().catch((e) => log(String(e?.stack ?? e)));
     ctl?.close();
     rmSync(infoFile, { force: true });
+    rmSync(mainTokenFile(hub.hubId), { force: true });
   };
   return { hub, ctl, info, close, log };
 }
@@ -299,8 +340,8 @@ async function runHub(p: Parsed): Promise<void> {
     narrow: p.layout === 'narrow',
     terminal: p.terminal ?? settings.ui.terminalPane,
     agentLabel: AGENT_LABEL[agent],
-    mainCmd: (v) => [...self(), 'main', '--project', v.id, '--agent', agent, '--', ...p.extra].map(q).join(' '),
-    monitorCmd: (v) => [...self(), 'monitor', '--project', v.id].map(q).join(' '),
+    mainCmd: (v) => [...self(), 'main', '--project', v.id, '--agent', agent, '--token-file', oneTimeToken(host!.ctl!.mainToken), '--', ...p.extra].map(q).join(' '),
+    monitorCmd: (v) => [...self(), 'monitor', '--project', v.id, '--token-file', oneTimeToken(host!.ctl!.token)].map(q).join(' '),
     env: () => paneEnv(sock, p.session!),
     cols: Number(process.env.ZAGENT_COLS) || 200,
     rows: Number(process.env.ZAGENT_ROWS) || 50,
@@ -339,7 +380,9 @@ async function runHub(p: Parsed): Promise<void> {
     process.exit(1);
   }
   refresh();
-  if (p.readyFile) writeSecret(p.readyFile, JSON.stringify(h.info));
+  // O token de escopo total só sai do processo do hub para os testes ponta a ponta (variável só do hub).
+  const e2e = process.env.ZAGENT_E2E_TOKEN === '1' ? { token: h.ctl!.token } : {};
+  if (p.readyFile) writeSecret(p.readyFile, JSON.stringify({ ...h.info, ...e2e }));
   // A sessão do tmux sumiu (kill-session, servidor fechado): o hub fecha também.
   setInterval(() => {
     if (!ui.alive()) void shutdown();
@@ -387,16 +430,15 @@ async function runMainAgent(api: RemoteHubApi, projectId: string, agent: MainAge
 
 /** Hook da guarda do agente principal (pasta = o projeto, sem isolamento). */
 async function mainGuard(api: RemoteHubApi, projectId: string): Promise<GuardHook> {
-  const { settings } = await api.getSettings();
-  const { policy } = await api.hubInfo();
+  const { policy, approvalTimeoutSec } = await api.hubInfo();
   const ep = await api.mainEndpoint(projectId);
-  return guardHookFor('main', { policy, agentRoot: ep.cwd, isolated: false, approvalTimeoutSec: settings.guard.approvalTimeoutSec });
+  return guardHookFor('main', { policy, agentRoot: ep.cwd, isolated: false, approvalTimeoutSec });
 }
 
 async function runMain(p: Parsed): Promise<void> {
   const sock = process.env.ZAGENT_HUB_SOCK;
   if (!sock || !p.project) die('uso interno: zagent main --project <id> (dentro do tmux do zAgent)');
-  const api = await RemoteHubApi.connect(sock);
+  const api = await RemoteHubApi.connect(sock, takeToken(p.tokenFile));
   process.exit(await runMainAgent(api, p.project, p.agent ?? 'claude', p.extra, await mainGuard(api, p.project)));
 }
 
@@ -431,7 +473,8 @@ async function runMonitorCmd(p: Parsed): Promise<void> {
   const sock = process.env.ZAGENT_HUB_SOCK;
   if (sock && p.project) {
     // Monitor de uma aba: cliente do hub da sessão.
-    const api = await RemoteHubApi.connect(sock).catch(() => die('O hub do zAgent não está rodando.'));
+    const token = takeToken(p.tokenFile);
+    const api = await RemoteHubApi.connect(sock, token).catch(() => die('O hub do zAgent não está rodando.'));
     const layout = process.env.ZAGENT_LAYOUT === 'narrow' ? 'narrow' : 'wide';
     const leave = () => {
       api.close();
