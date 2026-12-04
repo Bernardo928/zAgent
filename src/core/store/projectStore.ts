@@ -153,3 +153,28 @@ export class ProjectStore {
     if (!this.readOnly) releaseLock(join(this.dir, 'lock'), this.hubId);
   }
 }
+
+/**
+ * Branches dos agentes segundo o histórico, sem abrir o projeto (usado pelo `zagent clean`).
+ * Só contam como ativas se o hub dono da trava ainda está vivo.
+ */
+export function liveAgentBranches(projectRoot: string): Map<string, { agentId: string; active: boolean }> {
+  const dir = join(projectRoot, '.zagent', 'state');
+  const out = new Map<string, { agentId: string; active: boolean }>();
+  let hubAlive = false;
+  try {
+    const { pid } = JSON.parse(readFileSync(join(dir, 'lock'), 'utf8'));
+    process.kill(pid, 0);
+    hubAlive = true;
+  } catch (e) {
+    hubAlive = (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+  if (!existsSync(join(dir, 'agents'))) return out;
+  for (const f of readdirSync(join(dir, 'agents'))) {
+    try {
+      const { snap } = JSON.parse(readFileSync(join(dir, 'agents', f), 'utf8')) as AgentRecord;
+      if (snap?.branch) out.set(snap.branch, { agentId: snap.id, active: hubAlive && isActive(snap.status) });
+    } catch { /* ilegível */ }
+  }
+  return out;
+}

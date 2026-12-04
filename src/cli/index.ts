@@ -8,6 +8,9 @@ import type { GuardHook, Launch, McpEndpoint } from '../core/backends/types';
 import { startMcpServer } from '../core/mcp/server';
 import { Orchestrator } from '../core/orchestrator/orchestrator';
 import { MAIN_PROMPT, mcpConfigJson } from '../core/orchestrator/prompts';
+import { repoRoot } from '../core/orchestrator/git';
+import { cleanApply, cleanPlan } from '../core/orchestrator/review';
+import { liveAgentBranches } from '../core/store/projectStore';
 import { secureDir, writeSecret } from '../core/util/secret';
 import type { Settings, WorkerAgent, WorkerPermission } from '../core/types';
 import { runIntro, runOutro, type MainAgent } from './intro';
@@ -23,6 +26,8 @@ Uso:
   zagent monitor [opções]            só o monitor (use quando não tiver tmux)
   zagent claude [-- args extras]     abre o Claude Code ligado ao monitor que já está rodando
   zagent opencode [-- args extras]   abre o OpenCode ligado ao monitor que já está rodando
+  zagent clean [--yes|--force]       lista worktrees e branches zagent/* do projeto; --yes apaga as juntadas,
+                                     --force também as não juntadas (nunca as de agente rodando)
   zagent help
 
 Opções:
@@ -44,7 +49,9 @@ No monitor: ↑↓ escolhe · enter abre · s para · m manda mensagem · n novo
 Configuração padrão em ${join(HOME, 'settings.json')}.`;
 
 interface Parsed {
-  cmd: 'run' | 'monitor' | 'claude' | 'opencode' | 'help';
+  cmd: 'run' | 'monitor' | 'claude' | 'opencode' | 'help' | 'clean';
+  yes?: boolean;
+  force?: boolean;
   settings: Settings;
   agent?: MainAgent;
   savedAgent?: MainAgent;
@@ -93,6 +100,7 @@ function parse(argv: string[]): Parsed {
       case 'claude':
       case 'opencode':
       case 'help':
+      case 'clean':
         out.cmd = a;
         break;
       case '-h':
@@ -143,6 +151,12 @@ function parse(argv: string[]): Parsed {
       }
       case '--ready-file':
         out.readyFile = val();
+        break;
+      case '--yes':
+        out.yes = true;
+        break;
+      case '--force':
+        out.force = true;
         break;
       case '--hint':
         out.hint = true;
@@ -422,10 +436,33 @@ async function runAll(p: Parsed): Promise<void> {
   }
 }
 
+// ------------------------------------------------------------------ zagent clean
+async function runClean(p: Parsed): Promise<void> {
+  const root = await repoRoot(p.settings.workspace);
+  if (!root) die('A pasta não é um repositório git: não há worktrees do zAgent para limpar.');
+  const plan = await cleanPlan(root, liveAgentBranches(root));
+  if (!plan.items.length) return void process.stdout.write('Nada para limpar: nenhuma branch zagent/*.\n');
+  const out = process.stdout;
+  out.write(`Branch atual do projeto: ${plan.target}\n\n`);
+  for (const it of plan.items) {
+    const tags = [it.active ? 'AGENTE ATIVO' : it.merged ? 'juntada' : 'NÃO juntada', it.dirty ? 'mudanças não salvas' : ''].filter(Boolean);
+    out.write(`  ${it.branch}  (${tags.join(', ')})${it.worktree ? `\n      ${it.worktree}` : ''}\n`);
+  }
+  if (!p.yes && !p.force) {
+    out.write('\nNada foi apagado. Use --yes para apagar as juntadas e limpas, ou --force para incluir as não juntadas.\n');
+    return;
+  }
+  const r = await cleanApply(root, plan, { force: p.force });
+  out.write(`\nApagadas: ${r.removed.length ? r.removed.join(', ') : 'nenhuma'}\n`);
+  for (const k of r.kept) out.write(`Mantida: ${k.branch} (${k.reason})\n`);
+}
+
 // ------------------------------------------------------------------ main
 const p = parse(process.argv.slice(2));
 if (p.cmd === 'help') {
   process.stdout.write(HELP + '\n');
+} else if (p.cmd === 'clean') {
+  runClean(p).catch((e) => die(String(e?.message ?? e)));
 } else if (p.cmd === 'monitor') {
   runMonitor(p).catch((e) => die(String(e?.stack ?? e)));
 } else if (p.cmd === 'claude' || p.cmd === 'opencode') {
