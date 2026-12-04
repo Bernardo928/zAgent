@@ -151,9 +151,13 @@ async function client(s: GuardService) {
 }
 
 test('ferramenta aprovar: formato do --permission-prompt-tool', async () => {
-  const call = await client(svc({ reviewer: rev('RECUSA') }).s);
+  const { s } = svc({ reviewer: rev('RECUSA') });
+  const call = await client(s);
   const input = { command: SAFE, description: 'diz oi' };
-  assert.deepEqual(await call({ tool_name: 'Bash', input, tool_use_id: 't1' }), { behavior: 'allow', updatedInput: input });
+  // Seguro chegando à aprovar = o hook viu outra pasta: vai para você, nunca passa sozinho.
+  const p = call({ tool_name: 'Bash', input, tool_use_id: 't1' });
+  await answerNext(s, true);
+  assert.deepEqual(await p, { behavior: 'allow', updatedInput: input });
   const d = await call({ tool_name: 'Bash', input: { command: DANGER }, tool_use_id: 't2' });
   assert.equal(d.behavior, 'deny');
   assert.match(d.message, /motivo RECUSA/);
@@ -161,4 +165,42 @@ test('ferramenta aprovar: formato do --permission-prompt-tool', async () => {
   assert.equal(w.behavior, 'deny');
   assert.match(w.message, /Write/);
   assert.equal((await call({ tool_name: 'Bash', input: {} })).behavior, 'deny');
+});
+
+test('aprovar nunca rebaixa: cwd do agente ≠ cwd real (agente fez cd /)', async () => {
+  // No worktree, `rm -rf etc` é seguro; em `/` é catastrófico. O hook (cwd real) pediu; a aprovar não sabe o cwd.
+  const calls: string[] = [];
+  const { s, log } = svc({ reviewer: rev('APROVA', calls) });
+  const call = await client(s);
+  const p = call({ tool_name: 'Bash', input: { command: 'rm -rf etc' }, tool_use_id: 't1' });
+  const v = await answerNext(s, false);
+  assert.equal((await p).behavior, 'deny');
+  assert.equal(v.level, 'dangerous');
+  assert.match(v.reasons[0], /pasta diferente/);
+  assert.equal(calls.length, 0, 'não vai ao revisor, que veria a pasta errada');
+  assert.equal(log[0].by, 'usuario');
+});
+
+test('aprovar em auto: o que o hook pediu (só catastrófico) não passa pela política', async () => {
+  const { s } = svc({ policy: 'auto' });
+  const call = await client(s);
+  // Perigoso no worktree, mas o hook só pede em auto quando viu catastrófico.
+  const p = call({ tool_name: 'Bash', input: { command: 'rm -rf ../..' } });
+  const v = await answerNext(s, false);
+  assert.equal(v.level, 'catastrophic');
+  assert.equal((await p).behavior, 'deny');
+});
+
+test('cwd real no input (plugin do OpenCode) só piora o nível', async () => {
+  const { s } = svc({ policy: 'ask' });
+  const call = await client(s);
+  const p = call({ tool_name: 'Bash', input: { command: 'rm -rf etc', cwd: '/' } });
+  const v = await answerNext(s, false);
+  assert.equal(v.level, 'catastrophic');
+  await p;
+  // cwd real "mais seguro" não rebaixa o que a pasta do agente acha perigoso.
+  const p2 = call({ tool_name: 'Bash', input: { command: 'git push', cwd: '/w/agente/sub' } });
+  const v2 = await answerNext(s, false);
+  assert.equal(v2.level, 'dangerous');
+  await p2;
 });

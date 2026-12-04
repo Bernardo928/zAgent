@@ -8,7 +8,9 @@ import { classify } from './classify';
 import { showCommand } from './display';
 import { decide } from './policy';
 import type { Reviewer } from './reviewer';
-import type { ApprovalSource, ApprovalView, AuditEntry, Policy, ReviewResult } from './types';
+import type { ApprovalSource, ApprovalView, AuditEntry, Level, Policy, ReviewResult } from './types';
+
+const PESO: Record<Level, number> = { safe: 0, dangerous: 1, catastrophic: 2 };
 
 export interface GuardCheck {
   projectId: string;
@@ -18,6 +20,14 @@ export interface GuardCheck {
   /** Pasta do agente: serve de cwd e de raiz (agentRoot) na classificação. */
   cwd: string;
   isolated: boolean;
+  /** Pasta atual de verdade, se quem chamou souber (o plugin do OpenCode manda). Só pode piorar o nível. */
+  realCwd?: string;
+  /**
+   * Veio de um pedido de aprovação do hook ou do plugin, que já classificaram com o cwd real.
+   * Aqui o cwd pode ser outro (o agente fez `cd`), então o nível nunca cai abaixo do que fez o hook pedir;
+   * se cair, quem decide é você (o revisor veria a pasta errada).
+   */
+  asked?: boolean;
 }
 
 export interface GuardDecision {
@@ -58,8 +68,17 @@ export class GuardService implements ApprovalSource {
   constructor(private o: GuardServiceOptions) {}
 
   async check(c: GuardCheck): Promise<GuardDecision> {
-    const v = classify(c.command, { cwd: c.cwd, agentRoot: c.cwd, isolated: c.isolated, home: this.o.home ?? homedir(), platform: process.platform === 'win32' ? 'win32' : 'posix' });
     const policy = typeof this.o.policy === 'function' ? this.o.policy(c.projectId) : this.o.policy;
+    const at = (cwd: string) => classify(c.command, { cwd, agentRoot: c.cwd, isolated: c.isolated, home: this.o.home ?? homedir(), platform: process.platform === 'win32' ? 'win32' : 'posix' });
+    let v = at(c.cwd);
+    if (c.realCwd && c.realCwd !== c.cwd) {
+      const r = at(c.realCwd);
+      if (PESO[r.level] > PESO[v.level]) v = r;
+    }
+    // O hook só pede aprovação a partir deste nível (em auto, só o catastrófico).
+    const floor: Level = policy === 'auto' ? 'catastrophic' : 'dangerous';
+    const raised = !!c.asked && PESO[v.level] < PESO[floor];
+    if (raised) v = { level: floor, reasons: ['a guarda pediu aprovação numa pasta diferente da do agente', ...v.reasons] };
     const shown = showCommand(c.command, 500);
     const done = (allow: boolean, by: AuditEntry['by'], message = '') => {
       try {
@@ -68,7 +87,7 @@ export class GuardService implements ApprovalSource {
       return { allow, message };
     };
 
-    const action = decide(v.level, policy, 'worker');
+    const action = raised ? 'queue' : decide(v.level, policy, 'worker');
     if (action === 'pass') return done(true, 'politica');
     let review: ReviewResult | undefined;
     if (action === 'review' && this.o.reviewer) {

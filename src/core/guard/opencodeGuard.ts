@@ -31,13 +31,13 @@ async function rpc(url: string, auth: string, id: number, method: string, params
 }
 
 /** Pergunta à ferramenta `aprovar`. null = liberado; texto = motivo da recusa. */
-export async function askApproval(env: Record<string, string | undefined>, command: string): Promise<string | null> {
+export async function askApproval(env: Record<string, string | undefined>, command: string, cwd?: string): Promise<string | null> {
   const url = env[PLUGIN_ENV.url];
   const auth = env[PLUGIN_ENV.auth];
   if (!url || !auth) return 'zAgent: guarda sem endpoint de aprovação; recusado.';
   try {
     await rpc(url, auth, 1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'zagent-opencode-guard', version: '1' } });
-    const res = await rpc(url, auth, 2, 'tools/call', { name: 'aprovar', arguments: { tool_name: 'Bash', input: { command } } });
+    const res = await rpc(url, auth, 2, 'tools/call', { name: 'aprovar', arguments: { tool_name: 'Bash', input: { command, ...(cwd ? { cwd } : {}) } } });
     const d = JSON.parse(res?.content?.[0]?.text ?? '');
     if (d.behavior === 'allow') return null;
     return String(d.message || 'zAgent: comando recusado.');
@@ -62,7 +62,7 @@ export function guardBefore(directory: string, env: Record<string, string | unde
       platform: process.platform === 'win32' ? 'win32' : 'posix',
     });
     if (decide(v.level, asPolicy(env[HOOK_ENV.policy]), 'worker') === 'pass') return;
-    const denied = await askApproval(env, command);
+    const denied = await askApproval(env, command, cwd);
     if (denied !== null) throw new Error(denied);
   };
 }

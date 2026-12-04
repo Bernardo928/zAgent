@@ -2,6 +2,7 @@
 // `--permission-prompt-tool mcp__zagent__aprovar` (o `ask` do hook chega aqui) e o plugin do OpenCode
 // a chama antes de cada comando. Reclassifica o comando: não confia em quem chamou.
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import type { GuardService } from './service';
 
@@ -29,7 +30,9 @@ export async function answerPermission(
   if (args.tool_name !== 'Bash') return { behavior: 'deny', message: `zAgent: a ferramenta ${args.tool_name} não é liberada para agentes paralelos.` };
   const command = args.input?.command;
   if (typeof command !== 'string' || !command) return { behavior: 'deny', message: 'zAgent: comando vazio ou inválido.' };
-  const r = await service.check({ projectId: agent.projectId, agentId: agent.id, agentName: agent.name, command, cwd: agent.cwd, isolated: agent.isolated });
+  const realCwd = typeof args.input.cwd === 'string' && isAbsolute(args.input.cwd) ? args.input.cwd : undefined;
+  // Bash só chega aqui quando o hook (ou o plugin) pediu: o nível não cai abaixo do que fez pedir.
+  const r = await service.check({ projectId: agent.projectId, agentId: agent.id, agentName: agent.name, command, cwd: agent.cwd, isolated: agent.isolated, realCwd, asked: true });
   // updatedInput é o input original: quem aprovou viu exatamente este comando.
   return r.allow ? { behavior: 'allow', updatedInput: args.input } : { behavior: 'deny', message: r.message };
 }
