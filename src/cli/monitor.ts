@@ -3,6 +3,7 @@ import { emitKeypressEvents } from 'node:readline';
 import type { Orchestrator } from '../core/orchestrator/orchestrator';
 import { isActive, type AgentEvent, type AgentSnapshot, type FeedItem } from '../core/types';
 import { cleanForTerminal } from '../core/util/text';
+import { truncate, width, wrap } from '../core/util/width';
 
 // ------------------------------------------------------------------ ANSI
 const ESC = '\x1b[';
@@ -43,52 +44,9 @@ const TOOL_TAG: Record<string, string> = {
   TodoWrite: 'Todo',
   Task: 'Agente',
 };
-export const toolTag = (tool = ''): string => (tool.startsWith('mcp__') ? 'MCP' : TOOL_TAG[tool] ?? tool).slice(0, 6).padStart(6);
-
-// eslint-disable-next-line no-control-regex
-const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
-const visLen = (s: string) => [...s.replace(ANSI_RE, '')].length;
-
-/** Corta uma string com ANSI para caber em `w` colunas visíveis. */
-function fit(s: string, w: number): string {
-  if (w <= 0) return '';
-  if (visLen(s) <= w) return s;
-  let out = '';
-  let n = 0;
-  for (const part of s.split(/(\x1b\[[0-9;?]*[A-Za-z])/)) {
-    if (part.startsWith('\x1b[')) {
-      out += part;
-      continue;
-    }
-    for (const ch of part) {
-      if (n >= w - 1) return out + '…' + `${ESC}0m`;
-      out += ch;
-      n++;
-    }
-  }
-  return out;
-}
-
-/** Quebra por palavras; só corta uma palavra se ela sozinha for maior que a linha. */
-function wrap(s: string, w: number): string[] {
-  const out: string[] = [];
-  for (const raw of s.split('\n')) {
-    let line = '';
-    for (const word of raw.split(/(\s+)/)) {
-      if ([...line + word].length <= w) {
-        line += word;
-        continue;
-      }
-      if (line.trim()) out.push(line.trimEnd());
-      line = word.trimStart();
-      while ([...line].length > w) {
-        out.push([...line].slice(0, w).join(''));
-        line = [...line].slice(w).join('');
-      }
-    }
-    out.push(line.trimEnd());
-  }
-  return out;
+export function toolTag(tool = ''): string {
+  const t = truncate(tool.startsWith('mcp__') ? 'MCP' : TOOL_TAG[tool] ?? tool, 6, '');
+  return ' '.repeat(6 - width(t)) + t;
 }
 
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -353,7 +311,7 @@ export class Monitor {
     lines.push(C.muted('─'.repeat(W)));
     lines.push(this.footer(W));
 
-    const frame = lines.map((l) => fit(l, W) + `${ESC}0m${ESC}K`).join('\r\n');
+    const frame = lines.map((l) => truncate(l, W) + `${ESC}0m${ESC}K`).join('\r\n');
     const cursor = this.prompt ? `${ESC}?25h` : `${ESC}?25l`;
     process.stdout.write(`${ESC}?25l${ESC}H${frame}${ESC}J${cursor}`);
   }
@@ -373,8 +331,8 @@ export class Monitor {
     ].filter(Boolean);
     const left = `${C.accent(bold(' z '))} ${bold('Agentes')}  ${C.muted(this.workspace)}`;
     const right = stats.join('  ');
-    const pad = W - visLen(left) - visLen(right) - 1;
-    return pad > 1 ? left + ' '.repeat(pad) + right : fit(left, W - visLen(right) - 2) + '  ' + right;
+    const pad = W - width(left) - width(right) - 1;
+    return pad > 1 ? left + ' '.repeat(pad) + right : truncate(left, W - width(right) - 2) + '  ' + right;
   }
 
   private footer(W: number): string {
@@ -384,7 +342,7 @@ export class Monitor {
     const keys = this.expanded
       ? '↑↓ rolar · esc voltar · s parar · m mensagem · c merge'
       : '↑↓ escolher · enter abrir · s parar · m mensagem · n novo · i juntar+revisar · x fechar · c merge · q sair';
-    return C.muted(fit(keys, W));
+    return C.muted(truncate(keys, W));
   }
 
   private empty(W: number, H: number): string[] {
@@ -412,7 +370,7 @@ export class Monitor {
     const top = Math.max(0, Math.floor((H - msg.length) / 2));
     const out: string[] = Array(top).fill('');
     for (const m of msg) {
-      const pad = Math.max(0, Math.floor((W - visLen(m)) / 2));
+      const pad = Math.max(0, Math.floor((W - width(m)) / 2));
       out.push(' '.repeat(pad) + m);
     }
     return out;
@@ -472,7 +430,7 @@ export class Monitor {
         tag = C.muted('     ›');
         body = text;
     }
-    return fit(`${bar}${tag} ${body}`, W);
+    return truncate(`${bar}${tag} ${body}`, W);
   }
 
   private cardFoot(card: Card, W: number): string {
@@ -498,7 +456,7 @@ export class Monitor {
       const idx = first + i;
       const bar = c256(card.hue)('│') + ' ';
       out.push(this.cardHead(card, W, idx === this.sel));
-      out.push(bar + C.muted(fit(oneLine(card.snap.task), W - 2)));
+      out.push(bar + C.muted(truncate(oneLine(card.snap.task), W - 2)));
       const feedRows = Math.max(1, per - 3);
       const items = card.feed.slice(-feedRows);
       for (let r = 0; r < feedRows; r++) out.push(items[r] ? this.feedLine(card, items[r], W) : bar);
@@ -525,7 +483,7 @@ export class Monitor {
     const rows: string[] = [];
     for (const f of card.feed) {
       const first = this.feedLine(card, { ...f, text: '' }, W).replace(/\s+$/, '');
-      const prefixLen = visLen(first) + 1;
+      const prefixLen = width(first) + 1;
       const parts = wrap(f.text, Math.max(10, W - prefixLen));
       const colored = this.feedLine(card, { ...f, text: parts[0] ?? '' }, W);
       rows.push(colored);
