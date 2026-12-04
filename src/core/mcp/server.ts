@@ -24,6 +24,22 @@ export interface McpOptions {
   onShutdown?: () => void;
   /** Para onde vão os erros internos (a resposta 500 é genérica). Padrão: stderr. */
   log?: (msg: string) => void;
+  /** Projeto deste servidor (no hub, cada projeto tem o seu). Padrão: 'default'. */
+  projectId?: string;
+  /**
+   * Ferramentas extras do servidor MCP de cada agente paralelo (rota por agente).
+   * A guarda registra aqui a ferramenta `aprovar`.
+   */
+  agentTools?: (server: McpServer, agent: AgentToolsCtx) => void;
+}
+
+/** O agente dono da rota MCP, como as ferramentas extras o enxergam. */
+export interface AgentToolsCtx {
+  projectId: string;
+  id: string;
+  name: string;
+  cwd: string;
+  isolated: boolean;
 }
 
 /** Lê o corpo inteiro, até MAX_BODY. null = passou do limite. */
@@ -317,6 +333,7 @@ export async function startMcpServer(orch: Orchestrator, opts: McpOptions = {}):
     // /agent/<id>: endpoint de um agente paralelo, com o token só dele (não abre agentes, só o quadro).
     const agentMatch = /^\/agent\/([a-z0-9]+)/.exec(url);
     let agentName: string | null = null;
+    let agentCtx: AgentToolsCtx | null = null;
     if (agentMatch) {
       const rt = orch.agentByToken(agentMatch[1], auth.replace(/^Bearer /, ''));
       if (!rt) {
@@ -324,6 +341,7 @@ export async function startMcpServer(orch: Orchestrator, opts: McpOptions = {}):
         return;
       }
       agentName = rt.snap.name;
+      agentCtx = { projectId: opts.projectId ?? 'default', id: rt.snap.id, name: rt.snap.name, cwd: rt.snap.cwd, isolated: rt.snap.isolated };
     } else {
       if (!tokenEquals(auth, `Bearer ${token}`)) {
         res.writeHead(401).end('unauthorized');
@@ -362,6 +380,7 @@ export async function startMcpServer(orch: Orchestrator, opts: McpOptions = {}):
     }
     // Um servidor + transporte por requisição (modo stateless do SDK).
     const server = agentName ? buildAgentServer(orch, agentName) : buildServer(orch);
+    if (agentCtx) opts.agentTools?.(server, agentCtx);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on('close', () => {
       transport.close();

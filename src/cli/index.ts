@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSyn
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { backend } from '../core/backends/registry';
-import type { Launch, McpEndpoint } from '../core/backends/types';
+import type { GuardHook, Launch, McpEndpoint } from '../core/backends/types';
 import { startMcpServer } from '../core/mcp/server';
 import { Orchestrator } from '../core/orchestrator/orchestrator';
 import { MAIN_PROMPT, mcpConfigJson } from '../core/orchestrator/prompts';
@@ -197,8 +197,9 @@ function sessionMcp(s: SessionInfo): McpEndpoint {
 }
 
 /** Comando do agente principal escolhido, ligado ao monitor da sessão. Grava os arquivos dele (MCP e instruções). */
-function mainLaunch(agent: MainAgent, s: SessionInfo, extra: string[]): Launch {
+function mainLaunch(agent: MainAgent, s: SessionInfo, extra: string[], guardHook?: GuardHook): Launch {
   const launch = backend(agent).mainCommand!({
+    guardHook,
     cwd: s.workspace,
     mcp: sessionMcp(s),
     systemPrompt: MAIN_PROMPT,

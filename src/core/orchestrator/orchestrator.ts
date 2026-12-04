@@ -7,7 +7,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { backend as registry } from '../backends/registry';
-import type { AgentBackend, AgentRef, ExecutionTarget, NEvent, Workspace, WorkerCtx } from '../backends/types';
+import type { AgentBackend, AgentRef, ExecutionTarget, GuardHook, NEvent, Workspace, WorkerCtx } from '../backends/types';
 import { TerminalTarget } from '../exec/terminal';
 import type { AgentEvent, AgentSnapshot, AgentStatus, BoardMessage, FeedItem, IntegrationResult, Settings, WorkerPermission } from '../types';
 import { secureDir, tokenEquals } from '../util/secret';
@@ -77,6 +77,11 @@ function worktreeError(e: unknown): string {
 export interface OrchestratorDeps {
   target?: ExecutionTarget;
   backend?: (id: string) => AgentBackend;
+  /**
+   * Guarda de comandos (fornecida pela guarda, fase 2): chamada ao montar o WorkerCtx quando os comandos
+   * do agente estão em modo guardado. undefined = sem hook.
+   */
+  guardHook?: (agent: AgentRef, ws: Workspace | null) => GuardHook | undefined;
 }
 
 export class Orchestrator {
@@ -89,6 +94,7 @@ export class Orchestrator {
 
   private target: ExecutionTarget;
   private backendOf: (id: string) => AgentBackend;
+  private guardHookOf?: OrchestratorDeps['guardHook'];
 
   constructor(
     private settings: () => Settings,
@@ -98,6 +104,7 @@ export class Orchestrator {
   ) {
     this.target = deps.target ?? new TerminalTarget();
     this.backendOf = deps.backend ?? registry;
+    this.guardHookOf = deps.guardHook;
   }
 
   list(): AgentSnapshot[] {
@@ -505,6 +512,7 @@ export class Orchestrator {
     try {
       backend = this.backendOf(rt.snap.backend);
       secureDir(this.settingsDir);
+      const commands = COMMANDS[cfg.workerPermission] ?? 'guarded';
       const launch = backend.workerCommand({
         agent: ref,
         prompt: text,
@@ -512,9 +520,10 @@ export class Orchestrator {
         cwd: rt.snap.cwd,
         model: cfg.workerModel || undefined,
         systemPrompt: WORKER_PROMPT,
-        commands: COMMANDS[cfg.workerPermission] ?? 'guarded',
+        commands,
         exec: this.target.kind,
         mcp: this.workerMcp(rt) ?? undefined,
+        guardHook: commands === 'guarded' ? this.guardHookOf?.(ref, rt.snap.isolated ? this.workspace(rt) : null) : undefined,
         runDir: this.settingsDir,
       });
       // Modelo do card até a CLI informar o real (o OpenCode não informa): o pedido, ou o padrão da CLI.
