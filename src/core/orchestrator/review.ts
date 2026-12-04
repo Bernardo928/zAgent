@@ -4,7 +4,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { join, relative, isAbsolute } from 'node:path';
 import type { CleanItem, CleanPlan, CleanResult, DiffResult, FileStat, MergePreview, MergeResult } from '../hub/api';
 import { cleanForTerminal } from '../util/text';
-import { git, gitIdentity } from './git';
+import { git, gitIdentity, NO_HOOKS } from './git';
 
 export const DIFF_LIMIT = 20_000;
 const PREFIX = 'zagent/';
@@ -87,7 +87,7 @@ export async function mergeInto(root: string, branch: string, message: string): 
   if (blocked) return { ok: false, reason: blocked };
   const target = (await currentBranch(root))!;
   try {
-    await git([...(await gitIdentity(root)), 'merge', '--no-ff', '--no-edit', '-m', message, branch], root);
+    await git([...NO_HOOKS, ...(await gitIdentity(root)), 'merge', '--no-ff', '--no-edit', '--no-verify', '-m', message, branch], root);
   } catch (e) {
     const conflicts = (await git(['diff', '--name-only', '--diff-filter=U'], root).catch(() => '')).split('\n').filter(Boolean);
     await git(['merge', '--abort'], root).catch(() => {});

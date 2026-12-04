@@ -1,11 +1,11 @@
 // Diff, merge, apagar e limpeza em repositórios temporários.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createWorktree } from '../../src/core/orchestrator/git';
+import { commitLeftovers, createWorktree } from '../../src/core/orchestrator/git';
 import { agentDiff, cleanApply, cleanPlan, insideZagent, mergeInto, mergePreview, removeWork } from '../../src/core/orchestrator/review';
 
 const g = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -133,4 +133,22 @@ test('limpeza: plano mostra juntada/não juntada/suja/ativa; --yes só juntadas;
   assert.deepEqual(r2.removed.sort(), [dirty.branch, loose.branch].sort());
   assert.deepEqual(r2.kept.map((k) => k.branch), [busy.branch]);
   assert.ok(existsSync(busy.cwd));
+});
+
+test('merge e commit automático não rodam hooks do repositório', { skip: process.platform === 'win32' }, async () => {
+  const root = repo();
+  const marker = join(root, '..', `hook-rodou-${Date.now()}`);
+  const hooks = join(root, '.git', 'hooks');
+  for (const h of ['pre-merge-commit', 'post-merge', 'pre-commit', 'commit-msg', 'post-commit']) {
+    writeFileSync(join(hooks, h), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+  }
+  // E um core.hooksPath escrito pelo agente.
+  g(root, 'config', 'core.hooksPath', hooks);
+  const ws = await agent(root, 'x');
+  assert.equal(existsSync(marker), true, 'sem a proteção o hook roda (commit do próprio teste)');
+  rmSync(marker);
+  writeFileSync(join(ws.cwd, 'resto.txt'), 'x');
+  assert.equal(await commitLeftovers(ws.cwd, 'x'), true);
+  assert.equal((await mergeInto(root, ws.branch, 'm')).ok, true);
+  assert.equal(existsSync(marker), false);
 });

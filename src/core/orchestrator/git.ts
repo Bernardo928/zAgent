@@ -11,6 +11,12 @@ const run = promisify(execFile);
 export const git = (args: string[], cwd: string) =>
   run('git', args, { cwd, maxBuffer: 16 * 1024 * 1024 }).then((r) => r.stdout.trim());
 
+/**
+ * Sem hooks do repositório nos merges e commits do zAgent: o agente pode ter escrito um hook (ou mudado o
+ * core.hooksPath) e ele rodaria fora da guarda, com as suas permissões.
+ */
+export const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
+
 /** Se o repositório não tem nome/email do git, usa um genérico só para os commits do zAgent. */
 export async function gitIdentity(cwd: string): Promise<string[]> {
   try {
@@ -65,7 +71,7 @@ export async function createWorktree(top: string, dir: string): Promise<Workspac
 /** Junta `branch` na pasta. Em conflito, desfaz o merge e devolve os arquivos em conflito. */
 export async function mergeBranch(cwd: string, branch: string, message: string): Promise<{ ok: true } | { ok: false; files: string[] }> {
   try {
-    await git([...(await gitIdentity(cwd)), 'merge', '--no-ff', '--no-edit', '-m', message, branch], cwd);
+    await git([...NO_HOOKS, ...(await gitIdentity(cwd)), 'merge', '--no-ff', '--no-edit', '--no-verify', '-m', message, branch], cwd);
     return { ok: true };
   } catch {
     const files = (await git(['diff', '--name-only', '--diff-filter=U'], cwd).catch(() => '')).split('\n').filter(Boolean);
@@ -78,7 +84,7 @@ export async function mergeBranch(cwd: string, branch: string, message: string):
 export async function commitLeftovers(cwd: string, name: string): Promise<boolean> {
   if (!(await git(['status', '--porcelain'], cwd))) return false;
   await git(['add', '-A'], cwd);
-  await git([...(await gitIdentity(cwd)), 'commit', '-q', '-m', `zagent(${name}): trabalho não commitado do agente`], cwd);
+  await git([...NO_HOOKS, ...(await gitIdentity(cwd)), 'commit', '-q', '--no-verify', '-m', `zagent(${name}): trabalho não commitado do agente`], cwd);
   return true;
 }
 
