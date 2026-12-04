@@ -89,6 +89,28 @@ export function findRoots(w: Word[]): { roots: Word[]; follow: boolean; expr: nu
   return { roots: roots.length ? roots : [lit('.')], follow, expr: j };
 }
 
+const globRe = (g: string) =>
+  new RegExp('^' + g.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.').replace(/\[!/g, '[^') + '$', 'i');
+
+/** O find pode chegar a .git? Só não chega com -name/-path que excluem .git (sem negação nem -o). */
+export function findPodeGit(w: Word[]): boolean {
+  const a = w.map((x) => x.value);
+  let filtrou = false;
+  for (let i = 1; i < a.length; i++) {
+    if (/^(-not|!|-o|-or|-i?regex)$/.test(a[i])) return true;
+    const nome = /^-i?name$/.test(a[i]);
+    if (!nome && !/^-i?(path|wholename)$/.test(a[i])) continue;
+    filtrou = true;
+    try {
+      const re = globRe(a[i + 1] ?? '*');
+      if ((nome ? ['.git'] : ['.git', './.git', './.git/config', './.git/hooks/x']).some((s) => re.test(s))) return true;
+    } catch {
+      return true;
+    }
+  }
+  return !filtrou;
+}
+
 export function unwrap(words: Word[]): Unwrapped {
   const u: Unwrapped = { extra: [], scripts: [], privileged: false, via: [] };
   const cwd: Word[] = [];
@@ -213,6 +235,7 @@ export function unwrap(words: Word[]): Unwrapped {
       }
       case 'find': {
         const { roots, follow } = findRoots(w);
+        const sufixo = findPodeGit(w) ? '/.*' : '/*'; // "/.*" faz a regra ver que pode pegar .git
         for (let j = 1; j < w.length; j++) {
           if (!/^-(exec|execdir|ok|okdir)$/.test(a[j])) continue;
           let k = j + 1;
@@ -223,7 +246,7 @@ export function unwrap(words: Word[]): Unwrapped {
             // {} é um caminho sob a raiz do find (com -L, pode sair dela)
             const dyn = follow || r.dyn;
             const sub = unwrap(cmd.map((x) => (x.value.includes('{}')
-              ? lit(x.value.split('{}').join(dyn ? DYN_MARK : r.value.replace(/\/+$/, '') + '/*'), dyn, !dyn)
+              ? lit(x.value.split('{}').join(dyn ? DYN_MARK : r.value.replace(/\/+$/, '') + sufixo), dyn, !dyn)
               : x)));
             if (sub.exec) u.extra.push({ ...sub.exec, via: ['find', ...u.via, ...sub.exec.via], privileged: u.privileged || sub.privileged });
             u.extra.push(...sub.extra);

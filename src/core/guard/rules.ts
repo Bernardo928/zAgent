@@ -4,7 +4,7 @@
 
 import { posix } from 'node:path';
 import { DYN_MARK, HOME_MARK, type Word } from './tokenize';
-import { base, findRoots, SHELLS, type Exec } from './unwrap';
+import { base, findPodeGit, findRoots, SHELLS, type Exec } from './unwrap';
 
 export type Level = 'safe' | 'dangerous' | 'catastrophic';
 export interface Finding {
@@ -84,7 +84,7 @@ export function alvos(w: Word, cwds: string[], env: Env): Alvo[] {
     const padrao = g < 0 ? '' : v.slice(estatico.length);
     for (const c of cwds) {
       if (c === '?' && !estatico.startsWith('/')) out.push({ path: null, under: false, dot: false, raw: w.raw });
-      else out.push({ path: posix.resolve(c === '?' ? '/' : c, estatico || '.'), under: g >= 0, dot: padrao.startsWith('.'), raw: w.raw });
+      else out.push({ path: posix.resolve(c === '?' ? '/' : c, estatico || '.'), under: g >= 0, dot: /(^|\/)\./.test(padrao), raw: w.raw });
     }
   }
   return out;
@@ -208,7 +208,7 @@ function posicionais(ws: Word[], comArg = ''): Word[] {
   return out;
 }
 /** Valor de opção: "-o X", "--output X" ou "--output=X". */
-function valorOpcao(ws: Word[], curtas: string[], longas: string[]): Word[] {
+export function valorOpcao(ws: Word[], curtas: string[], longas: string[]): Word[] {
   const out: Word[] = [];
   for (let i = 1; i < ws.length; i++) {
     const v = ws[i].value;
@@ -235,7 +235,7 @@ export function varPerigosa(atrib: string): Finding | null {
 
 export const REDE = /^(curl|wget|fetch|http|https|xh|aria2c|nc|ncat|netcat|socat|ssh|iwr|invoke-webrequest|invoke-restmethod)$/;
 const DECOD = /^(base64|base32|xxd|openssl|uudecode|gpg|gzip|gunzip|zcat|bzcat|xzcat|unxz|rev|tr|printf)$/;
-const INTERP = /^(python[0-9.]*|pypy[0-9.]*|node|nodejs|bun|deno|perl[0-9.]*|ruby|php[0-9.]*|lua[0-9.]*|luajit|osascript|pwsh|powershell|julia|rscript|tclsh)$/;
+export const INTERP = /^(python[0-9.]*|pypy[0-9.]*|node|nodejs|bun|deno|perl[0-9.]*|ruby|php[0-9.]*|lua[0-9.]*|luajit|osascript|pwsh|powershell|julia|rscript|tclsh)$/;
 const SQL = /^(psql|mysql|mariadb|sqlite3?|sqlcmd|clickhouse-client|clickhouse|duckdb|cockroach|mongo|mongosh|redis-cli|cqlsh|usql|pgcli|mycli|litecli)$/;
 const GIT_CFG = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|worktree)|alias\..*|.*\.(command|cmd|driver|helper|textconv|program|exec)|diff\.external|sequence\.editor|uploadpack\.packobjectshook|include\.path|includeif\..*|gpg\.program|ssh\.variant|credential\..*|protocol\..*\.allow)$/i;
 
@@ -246,7 +246,7 @@ export const COM_REGRA = new Set([
   'docker', 'podman', 'nerdctl', 'kubectl', 'helm', 'terraform', 'tofu', 'npm', 'pnpm', 'yarn', 'bun', 'cargo', 'twine',
   'gem', 'fdisk', 'sfdisk', 'cfdisk', 'parted', 'gdisk', 'sgdisk', 'diskutil', 'alias', 'nc', 'ncat', 'netcat',
   'socat', 'awk', 'gawk', 'mawk', 'nawk', 'curl', 'wget', 'rsync', 'export', 'declare', 'typeset', 'local', 'readonly',
-  'source', '.', 'su', 'sudo', 'doas', 'pkexec',
+  'source', '.', 'su', 'sudo', 'doas', 'pkexec', 'ssh',
 ]);
 /** Esse nome nos argumentos de um comando desconhecido indica que ele roda outro comando. */
 export const relevante = (n: string) =>
@@ -353,10 +353,10 @@ export function regras(e: Exec, rc: RuleCtx): Finding[] {
     case 'find': {
       const { roots, follow } = findRoots(words);
       if (argv.includes('-delete')) {
-        const filtro = argv.some((x) => /^-(i?name|i?path|i?regex|i?wholename)$/.test(x));
+        const git = findPodeGit(words);
         for (const r of roots)
           for (const a of follow ? [{ path: null, under: true, dot: true, raw: r.raw }] : A(r))
-            add(apagar({ ...a, under: true, dot: !filtro }, true, env, 'find -delete apaga'));
+            add(apagar({ ...a, under: true, dot: git }, true, env, 'find -delete apaga'));
       }
       for (const w of valorOpcao(words, ['-fprint', '-fprint0', '-fls', '-fprintf'], [])) for (const a of A(w)) add(escrever(a, env));
       break;
@@ -465,6 +465,10 @@ export function regras(e: Exec, rc: RuleCtx): Finding[] {
       break;
     case 'nc': case 'ncat': case 'netcat':
       if (o.some((x) => /^-[a-zA-Z]*[ec]/.test(x) || /^--(exec|sh-exec|lua-exec)/.test(x))) add(dangerous(`${name} -e abre shell pela rede`));
+      break;
+    case 'ssh':
+      // ssh host comando: roda em outra máquina, fora do alcance da análise
+      if (pos('bcDEeFIiJLlmOopQRSWw').length > 1) add(dangerous('comando remoto via ssh'));
       break;
     case 'socat':
       if (argv.some((x) => /(^|[,!])(exec|system):/i.test(x))) add(dangerous('socat executa comando'));

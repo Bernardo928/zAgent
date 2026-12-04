@@ -2,11 +2,11 @@
 // Tokeniza, desembrulha, acompanha os `cd` e aplica as regras a cada trecho;
 // o pior trecho vence. Puro: sem I/O.
 
-import { tokenize, type Redir, type Script, type Simple } from './tokenize';
-import { base, unwrap, type Unwrapped } from './unwrap';
+import { simples, tokenize, type Redir, type Script, type Simple, type Word } from './tokenize';
+import { base, lit, SHELLS, unwrap, type Exec, type Unwrapped } from './unwrap';
 import {
-  alvos, catastrophic, COM_REGRA, cwdsDe, dangerous, escrever, makeEnv, regras, relevante, segredo, varPerigosa,
-  type Env, type Finding, type GuardCtx, type Level, type RuleCtx,
+  alvos, catastrophic, COM_REGRA, cwdsDe, dangerous, escrever, INTERP, makeEnv, regras, relevante, segredo, valorOpcao,
+  varPerigosa, type Env, type Finding, type GuardCtx, type Level, type RuleCtx,
 } from './rules';
 
 export type { GuardCtx, Level } from './rules';
@@ -36,6 +36,7 @@ interface K {
   env: Env;
   achados: Finding[];
   prof: number;
+  baixados: Set<string>; // arquivos gravados por curl/wget neste comando
 }
 
 const uniq = (xs: string[]) => {
@@ -45,7 +46,7 @@ const uniq = (xs: string[]) => {
 
 /** Classifica o texto de um comando. */
 export function classify(command: string, ctx: GuardCtx): Verdict {
-  const k: K = { env: makeEnv(ctx), achados: [], prof: 0 };
+  const k: K = { env: makeEnv(ctx), achados: [], prof: 0, baixados: new Set() };
   if (FORK.test(command)) k.achados.push(catastrophic('fork bomb'));
   const p = tokenize(command);
   if (p.error) k.achados.push(dangerous(`não analisável: ${p.error}`));
@@ -96,10 +97,14 @@ function walk(sc: Script, st: Estado, k: K) {
         return;
       }
       const u = unwrap(c.words);
+      // `< <(curl …)` é como um pipe: o stdin vem de outro comando
+      const procIn = c.redirs.filter((r) => r.op === '<' && r.target.proc).flatMap((r) => r.target.subs.flatMap(simples));
       const rc: RuleCtx = {
-        env: k.env, cwds: st.cwds, pipeIn: idx > 0, upstream: [...up], heredoc: c.heredoc,
-        stdinFile: c.redirs.some((r) => r.op === '<' || r.op === '<>'),
+        env: k.env, cwds: st.cwds, pipeIn: idx > 0 || procIn.length > 0, heredoc: c.heredoc,
+        upstream: [...up, ...procIn.map((s) => ({ exec: unwrap(s.words).exec, heredoc: s.heredoc }))],
+        stdinFile: c.redirs.some((r) => (r.op === '<' || r.op === '<>') && !r.target.proc),
       };
+      if (u.exec && (u.exec.name === 'curl' || u.exec.name === 'wget')) baixou(u.exec, c.redirs, st.cwds, k);
       roda(u, rc, local, k, '');
       up.push({ exec: u.exec, heredoc: c.heredoc });
     });
@@ -119,8 +124,10 @@ function roda(u: Unwrapped, rc: RuleCtx, st: Estado, k: K, prefixo: string) {
   if (u.privileged) add(dangerous(`privilégio de administrador (${u.via.find((v) => PRIV.has(v)) ?? 'sudo'})`));
   for (const e of u.exec ? [u.exec, ...u.extra] : u.extra) {
     regras(e, rc).forEach(add);
+    if (rodaBaixado(e, rc, k)) add(dangerous('executa arquivo baixado da rede'));
     // comando desconhecido que carrega outro nos argumentos (strace rm…, kubectl exec … sh -c)
-    if (!COM_REGRA.has(e.name) && !TEXTO.has(e.name) && k.prof < 100) {
+    const exec = /^(docker|podman|nerdctl|kubectl|oc)$/.test(e.name) && e.argv.includes('exec');
+    if ((exec || (!COM_REGRA.has(e.name) && !TEXTO.has(e.name))) && k.prof < 100) {
       const i = e.words.findIndex((w, j) => j > 0 && relevante(base(w.value)));
       if (i > 0) roda(unwrap(e.words.slice(i)), { ...rc, cwds: cwdsDe(e.cwd, rc.cwds, k.env) }, { cwds: [...st.cwds] }, k, `${prefixo}via ${e.name}: `);
     }
@@ -160,4 +167,33 @@ function redirs(rs: Redir[], cwds: string[], k: K) {
         if (s) k.achados.push(dangerous(`acessa credenciais (${s})`));
       }
   }
+}
+
+/** Guarda os arquivos que curl/wget gravam (para pegar `curl … > x.sh && sh x.sh`). */
+function baixou(e: Exec, rs: Redir[], cwds: string[], k: K) {
+  const curl = e.name === 'curl';
+  const saidas: Word[] = [
+    ...rs.filter((r) => /^(>|>>|>\||&>|&>>)$/.test(r.op)).map((r) => r.target),
+    ...valorOpcao(e.words, curl ? ['-o'] : ['-O'], curl ? ['--output'] : ['--output-document']),
+  ];
+  // curl -O / wget sem -O: nome tirado da URL
+  if (!curl || e.argv.some((x) => x === '-O' || x === '--remote-name' || /^-[a-zA-Z]*O/.test(x)))
+    for (const x of e.argv) {
+      const m = /:\/\/[^?#]*\/([^/?#]+)/.exec(x);
+      if (m) saidas.push(lit(m[1]));
+    }
+  for (const w of saidas) for (const a of alvos(w, cwds, k.env)) if (a.path) k.baixados.add(a.path);
+}
+
+/** O comando roda (como script) um arquivo baixado antes no mesmo comando? */
+function rodaBaixado(e: Exec, rc: RuleCtx, k: K): boolean {
+  if (!k.baixados.size) return false;
+  const cands: Word[] = [];
+  if (e.words[0].value.includes('/')) cands.push(e.words[0]);
+  if (SHELLS.has(e.name) || INTERP.test(e.name) || e.name === 'source' || e.name === '.') {
+    const p = e.words.slice(1).find((w) => !w.value.startsWith('-'));
+    if (p) cands.push(p);
+  }
+  const cwds = cwdsDe(e.cwd, rc.cwds, k.env);
+  return cands.some((w) => alvos(w, cwds, k.env).some((a) => a.path !== null && k.baixados.has(a.path)));
 }
