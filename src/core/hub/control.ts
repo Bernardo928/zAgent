@@ -2,8 +2,11 @@
 // Protocolo: uma mensagem JSON por linha, até 1 MiB.
 //   pedido:   { id, m, a: [...] }          resposta: { id, ok: true, r } | { id, ok: false, e }
 //   evento:   { ev: HubEvent }              (depois de { m: 'subscribe' })
+import { createHash } from 'node:crypto';
 import { chmodSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { SettingsSchema } from '../settings/schema';
 import { secureDir } from '../util/secret';
@@ -125,10 +128,38 @@ function serve(hub: Hub, sock: Socket): void {
   sock.on('error', end);
 }
 
-/** Abre o socket de controle em <runDir>/hub-<hubId>.sock (0600). */
+/** Limite do caminho de um socket Unix: 108 bytes no Linux, 104 no macOS; fica uma folga. */
+export const SOCK_MAX = 100;
+
+/**
+ * Caminho do socket: <runDir>/hub-<id>.sock. Se passar do limite (ZAGENT_HOME longo), usa uma pasta
+ * curta em os.tmpdir(), só do seu usuário (0700, nome com o uid e um hash do runDir; secureDir recusa
+ * link, arquivo ou pasta de outro usuário). Se nem assim couber, erro que diz a causa.
+ */
+export function controlSocketPath(runDir: string, hubId: string, tmp = tmpdir()): string {
+  const name = `hub-${hubId}.sock`;
+  const direct = join(runDir, name);
+  if (Buffer.byteLength(direct) <= SOCK_MAX) {
+    secureDir(runDir);
+    return direct;
+  }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  const dir = join(tmp, `zagent-${uid}-${createHash('sha256').update(runDir).digest('hex').slice(0, 12)}`);
+  const short = join(dir, name);
+  if (Buffer.byteLength(short) > SOCK_MAX) {
+    throw new Error(
+      `O caminho do socket de controle passa de ${SOCK_MAX} bytes (limite do sistema para sockets Unix): ${direct}. ` +
+        'Use um ZAGENT_HOME (ou TMPDIR) com caminho mais curto.',
+    );
+  }
+  secureDir(dir);
+  return short;
+}
+
+/** Abre o socket de controle em <runDir>/hub-<hubId>.sock (0600), ou numa pasta curta se o caminho for longo. */
 export async function startControl(hub: Hub, runDir: string): Promise<ControlServer> {
   secureDir(runDir);
-  const path = `${runDir}/hub-${hub.hubId}.sock`;
+  const path = controlSocketPath(runDir, hub.hubId);
   rmSync(path, { force: true });
   const server: Server = createServer((s) => serve(hub, s));
   await new Promise<void>((res, rej) => {
