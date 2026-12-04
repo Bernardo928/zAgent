@@ -1,0 +1,5 @@
+{ "turns": [
+  { "text": "Vou olhar a pasta e criar um arquivo.", "tool_use": { "name": "Bash", "input": { "command": "echo oi", "description": "diz oi" } } },
+  { "tool_use": { "name": "Bash", "input": { "command": "touch marca.txt", "description": "cria marca.txt" } } },
+  { "text": "Pronto: criei marca.txt." }
+] }

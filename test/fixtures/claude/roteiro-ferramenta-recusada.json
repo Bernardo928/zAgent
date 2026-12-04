@@ -1,0 +1,5 @@
+{ "turns": [
+  { "tool_use": { "name": "Bash", "input": { "command": "echo PERIGOSO-TESTE", "description": "a guarda recusa (hook deny)" } } },
+  { "tool_use": { "name": "Bash", "input": { "command": "node -e 0", "description": "precisa de aprovação e ninguém responde no -p" } } },
+  { "text": "Dois comandos foram recusados." }
+] }
