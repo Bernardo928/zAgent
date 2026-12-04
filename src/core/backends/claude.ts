@@ -202,7 +202,8 @@ export const claude: AgentBackend = {
     const args = ['-p', '--tools', '', '--setting-sources', 'user', '--strict-mcp-config', '--no-session-persistence', '--output-format', 'json'];
     if (ctx.model) args.push('--model', ctx.model);
     if (ctx.jsonSchema) args.push('--json-schema', JSON.stringify(ctx.jsonSchema));
-    return { bin: claudeBin(), args, env: {}, stdin: ctx.prompt, files: [] };
+    // Revisor tem prazo curto: erro da API não pode ficar minutos em retry.
+    return { bin: claudeBin(), args, env: { CLAUDE_CODE_MAX_RETRIES: '1' }, stdin: ctx.prompt, files: [] };
   },
 
   parser: claudeParser,
