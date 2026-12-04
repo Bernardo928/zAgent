@@ -579,6 +579,10 @@ export class Orchestrator {
       case 'tool_error':
         this.push(rt, 'tool_error', (ev.blocked ? 'Bloqueado: ' : '') + ev.text);
         break;
+      case 'notice':
+        this.push(rt, 'stderr', ev.text);
+        s.activity = short(ev.text, 120);
+        break;
       case 'usage':
         s.tokensOut += ev.tokensOut ?? 0;
         s.costUsd += ev.costUsd ?? 0;

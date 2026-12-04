@@ -153,16 +153,17 @@ test('opencode: evento de erro encerra como falha; sem texto, vale o código de 
 
 // ---------------------------------------------------------------- comandos do Claude Code
 
-test('claude: agente paralelo seguro, sem MCP (os mesmos argumentos de antes)', () => {
+test('claude: agente paralelo seguro, sem MCP: isolado do projeto e sem Bash nenhum', () => {
   const l = claude.workerCommand(ctx({ commands: 'none' }));
   assert.deepEqual(l.args, [
-    '-p', '--output-format', 'stream-json', '--verbose', '--settings', '/run/worker-abc123.json',
-    '--permission-mode', 'acceptEdits', '--append-system-prompt', 'REGRAS',
+    '-p', '--output-format', 'stream-json', '--verbose', '--setting-sources', 'user', '--settings', '/run/worker-abc123.json',
+    '--strict-mcp-config', '--disallowedTools', 'Bash', '--permission-mode', 'acceptEdits', '--append-system-prompt', 'REGRAS',
   ]);
   assert.equal(l.stdin, 'faça a API');
-  assert.deepEqual(l.env, {});
+  assert.deepEqual(l.env, { CLAUDE_CODE_MAX_RETRIES: process.env.CLAUDE_CODE_MAX_RETRIES || '2' });
   assert.equal(l.files.length, 1);
   assert.deepEqual(JSON.parse(l.files[0].content), {
+    disableAllHooks: false,
     permissions: { allow: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'TodoWrite'], deny: DENY_RULES },
   });
 });
@@ -171,15 +172,17 @@ test('claude: agente paralelo com MCP, modelo e sessão retomada', () => {
   const mcp = { url: 'http://127.0.0.1:9/agent/abc123', headers: { Authorization: 'Bearer t' } };
   const l = claude.workerCommand(ctx({ mcp, model: 'sonnet', resumeId: 'sid-1' }));
   assert.deepEqual(l.args, [
-    '-p', '--output-format', 'stream-json', '--verbose', '--settings', '/run/worker-abc123.json',
-    '--mcp-config', '/run/worker-abc123.mcp.json', '--permission-mode', 'acceptEdits',
+    '-p', '--output-format', 'stream-json', '--verbose', '--setting-sources', 'user', '--settings', '/run/worker-abc123.json',
+    '--strict-mcp-config', '--mcp-config', '/run/worker-abc123.mcp.json', '--permission-mode', 'acceptEdits',
     '--model', 'sonnet', '--resume', 'sid-1',
   ]);
   assert.deepEqual(JSON.parse(l.files[0].content).permissions.allow, [
     'Read', 'Edit', 'Write', 'Glob', 'Grep', 'TodoWrite', 'Bash', 'mcp__zagent__board_post', 'mcp__zagent__board_read',
   ]);
   assert.deepEqual(JSON.parse(l.files[1].content), { mcpServers: { zagent: { type: 'http', ...mcp } } });
-  assert.ok(claude.workerCommand(ctx({ commands: 'bypass' })).args.includes('--dangerously-skip-permissions'));
+  const full = claude.workerCommand(ctx({ commands: 'bypass' })).args;
+  assert.ok(full.includes('--dangerously-skip-permissions'));
+  assert.ok(!full.includes('--disallowedTools'));
 });
 
 test('claude: agente principal e pergunta única', () => {
@@ -196,7 +199,7 @@ test('claude: agente principal e pergunta única', () => {
 
   const o = claude.oneshotCommand!({ prompt: 'APROVA?', cwd: '/p', model: 'haiku', jsonSchema: { type: 'object' } });
   assert.deepEqual(o.args, [
-    '-p', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--output-format', 'json',
+    '-p', '--tools', '', '--setting-sources', 'user', '--strict-mcp-config', '--no-session-persistence', '--output-format', 'json',
     '--model', 'haiku', '--json-schema', '{"type":"object"}',
   ]);
   assert.equal(o.stdin, 'APROVA?');

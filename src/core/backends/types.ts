@@ -115,13 +115,14 @@ export interface OneshotCtx {
 /**
  * Evento normalizado: o que importa da saída de qualquer CLI.
  * - `sub`: veio de um subagente da própria CLI.
+ * - `notice`: aviso que não é erro de ferramenta (ex.: a API recusou e a CLI vai tentar de novo).
  * - `blocked`: o erro foi uma permissão negada.
  * - `usage`: valores a somar aos totais do agente.
  * - `final`: o agente terminou; `text` é o resumo (ou o erro).
  */
 export type NEvent =
   | { t: 'session'; id: string; model?: string }
-  | { t: 'text' | 'tool_error'; text: string; sub?: boolean; blocked?: boolean }
+  | { t: 'text' | 'tool_error' | 'notice'; text: string; sub?: boolean; blocked?: boolean }
   | { t: 'tool'; tool: string; summary: string; sub?: boolean }
   | { t: 'usage'; tokensOut?: number; costUsd?: number; turns?: number }
   | { t: 'final'; ok: boolean; text: string };
