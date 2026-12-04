@@ -40,7 +40,8 @@ Uso:
 Opções (têm prioridade sobre as configurações):
   --cwd <pasta>         pasta do projeto (padrão: a atual)
   --model <modelo>      modelo dos agentes paralelos (ex.: sonnet, haiku, opus)
-  --permission <modo>   safe | standard | full
+  --permission <modo>   safe (sem shell) | standard (guarda, política revisão) | full (guarda, política auto:
+                        o perigoso passa sozinho, o catastrófico sempre vai para a sua aprovação)
   --max <n>             máximo de agentes ao mesmo tempo, somando todos os projetos (1 a 12)
   --no-isolate          não cria git worktree por agente (não recomendado)
   --agent <nome>        claude | opencode: pula a tela de escolha
@@ -387,8 +388,9 @@ async function runMainAgent(api: RemoteHubApi, projectId: string, agent: MainAge
 /** Hook da guarda do agente principal (pasta = o projeto, sem isolamento). */
 async function mainGuard(api: RemoteHubApi, projectId: string): Promise<GuardHook> {
   const { settings } = await api.getSettings();
+  const { policy } = await api.hubInfo();
   const ep = await api.mainEndpoint(projectId);
-  return guardHookFor('main', { policy: settings.guard.policy, agentRoot: ep.cwd, isolated: false, approvalTimeoutSec: settings.guard.approvalTimeoutSec });
+  return guardHookFor('main', { policy, agentRoot: ep.cwd, isolated: false, approvalTimeoutSec: settings.guard.approvalTimeoutSec });
 }
 
 async function runMain(p: Parsed): Promise<void> {

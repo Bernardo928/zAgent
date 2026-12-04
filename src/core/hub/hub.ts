@@ -97,7 +97,8 @@ export class Hub implements HubApi {
     const worker = this.workerAgent();
     return {
       workspace: root,
-      workerPermission: o.permission ?? (s.workers.commands === 'none' ? 'safe' : 'standard'),
+      // Nunca 'full' (bypass): na CLI, --permission full é guardado com a política auto.
+      workerPermission: o.permission === 'safe' || (!o.permission && s.workers.commands === 'none') ? 'safe' : 'standard',
       workerModel: o.model ?? s.agents.models[worker]?.worker ?? '',
       // O limite de verdade é o global (gate); por projeto não há outro.
       maxConcurrent: 12,
@@ -213,6 +214,12 @@ export class Hub implements HubApi {
     this.emitProjects();
     this.opts.onProjectClosed?.(projectId);
     if (!this.projectsById.size && !this.closed) this.opts.onEmpty?.();
+  }
+
+  /** Política efetiva da guarda: --permission (standard = review, full = auto) ou a das configurações. */
+  get policy(): 'review' | 'ask' | 'auto' {
+    const p = this.opts.overrides?.permission;
+    return p === 'full' ? 'auto' : p === 'standard' ? 'review' : this.cfg.settings.guard.policy;
   }
 
   /** Configurações atuais (síncrono, para a guarda). */

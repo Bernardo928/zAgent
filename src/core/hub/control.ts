@@ -79,7 +79,7 @@ function serve(hub: Hub, sock: Socket): void {
           r = 'pong';
           break;
         case 'hubInfo':
-          r = { hubId: hub.hubId, pid: process.pid, mainAgent: hub.mainAgent };
+          r = { hubId: hub.hubId, pid: process.pid, mainAgent: hub.mainAgent, policy: hub.policy };
           break;
         case 'subscribe':
           unsub ??= hub.subscribe((ev: HubEvent) => send({ ev }));

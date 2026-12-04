@@ -82,7 +82,7 @@ export class RemoteHubApi implements HubApi {
     return () => this.listeners.delete(cb);
   }
 
-  hubInfo = () => this.call<{ hubId: string; pid: number; mainAgent: AgentId }>('hubInfo');
+  hubInfo = () => this.call<{ hubId: string; pid: number; mainAgent: AgentId; policy: 'review' | 'ask' | 'auto' }>('hubInfo');
   mainEndpoint = (projectId: string) => this.call<McpEndpoint & { cwd: string }>('mainEndpoint', projectId);
   mainExited = (projectId: string) => this.call<boolean>('mainExited', projectId);
 
