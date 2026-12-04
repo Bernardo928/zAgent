@@ -3,6 +3,8 @@
 // somada à config normal do usuário, sem alterá-la.
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { PLUGIN_ENV } from '../guard/opencodeGuard';
 import { short } from '../util/text';
 import { DENY_RULES } from './claude';
 import { exitFinal, parseJson, summarizeTool } from './common';
@@ -40,6 +42,10 @@ function resolve(): { path: string; version?: string } | null {
   const path = opencodeBin();
   return path === 'opencode' ? null : { path, version: version(path) };
 }
+
+/** dist/opencode-plugin.js, ao lado do bundle que está rodando (ZAGENT_OPENCODE_PLUGIN troca, nos testes). */
+export const opencodePluginPath = () =>
+  process.env.ZAGENT_OPENCODE_PLUGIN || join(typeof __dirname === 'string' ? __dirname : process.cwd(), 'opencode-plugin.js');
 
 const remote = (mcp: McpEndpoint) => ({ zagent: { type: 'remote', url: mcp.url, headers: mcp.headers, enabled: true } });
 
@@ -134,15 +140,19 @@ export const opencode: AgentBackend = {
     const promptFile = join(ctx.runDir, `worker-${ctx.agent.id}.prompt.md`);
     const configFile = join(ctx.runDir, `worker-${ctx.agent.id}.opencode.json`);
     // A última regra que casa vence: "*" primeiro, bloqueios depois.
-    const bash = ctx.commands === 'none' ? 'deny' : { '*': 'allow', ...OPENCODE_DENY };
-    const permission = {
+    const guard = ctx.commands === 'guarded' ? ctx.guardHook : undefined;
+    // Com a guarda, quem recusa é o plugin (com revisor e aprovação); um "deny" fixo passaria por cima de você.
+    const bash = ctx.commands === 'none' ? 'deny' : guard ? 'allow' : { '*': 'allow', ...OPENCODE_DENY };
+    const permission: Record<string, unknown> = {
       '*': 'allow',
       edit: 'allow',
       bash,
       // Fica dentro do worktree: nada de mexer em pastas de fora.
       external_directory: ctx.commands === 'bypass' ? 'allow' : 'deny',
     };
-    const config = { permission, instructions: [promptFile], ...(ctx.mcp ? { mcp: remote(ctx.mcp) } : {}) };
+    // Subagente escaparia da guarda; a ferramenta `aprovar` é só do plugin.
+    if (guard) Object.assign(permission, { task: 'deny', zagent_aprovar: 'deny' });
+    const config: Record<string, unknown> = { permission, instructions: [promptFile], ...(ctx.mcp ? { mcp: remote(ctx.mcp) } : {}) };
 
     // --auto: no modo sem tela, pedidos de permissão viram "sim"; os "deny" continuam valendo.
     // --dir: o OpenCode decide a pasta do projeto pela variável PWD, não pela pasta do processo.
@@ -152,6 +162,27 @@ export const opencode: AgentBackend = {
     // O modelo do OpenCode é "provedor/modelo"; aliases do Claude (sonnet, haiku) não servem aqui.
     if (ctx.model?.includes('/')) args.push('--model', ctx.model);
     if (ctx.resumeId) args.push('--session', ctx.resumeId);
+    if (guard) {
+      // OPENCODE_CONFIG_CONTENT vence o opencode.json e as pastas .opencode do projeto (docs/pesquisa.md, 2.1).
+      // Junta com o que você já passa nela (ex.: provedor); permissões e plugin da guarda vencem.
+      let user: Record<string, any> = {};
+      try {
+        user = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}') ?? {};
+      } catch { /* conteúdo inválido: fica só o nosso */ }
+      const merged = {
+        ...user,
+        ...config,
+        mcp: { ...(user.mcp ?? {}), ...((config.mcp as object) ?? {}) },
+        // O nosso por último: roda depois dos plugins da sua config (os do projeto ainda rodam depois).
+        plugin: [...(Array.isArray(user.plugin) ? user.plugin : []), pathToFileURL(opencodePluginPath()).href],
+      };
+      const env: Record<string, string> = { ...guard.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(merged) };
+      if (ctx.mcp) {
+        env[PLUGIN_ENV.url] = ctx.mcp.url;
+        env[PLUGIN_ENV.auth] = Object.entries(ctx.mcp.headers).find(([k]) => k.toLowerCase() === 'authorization')?.[1] ?? '';
+      }
+      return { bin: found?.path ?? 'opencode', args, env, stdin: ctx.prompt, files: [{ path: promptFile, content: ctx.systemPrompt }] };
+    }
     return {
       bin: found?.path ?? 'opencode',
       args,
