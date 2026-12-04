@@ -210,6 +210,9 @@ export class Hub implements HubApi {
 
   async closeProject(projectId: string): Promise<void> {
     const p = this.project(projectId);
+    // Aprovações pendentes do projeto: recusadas (o agente vai parar) e auditadas antes de o projeto sair
+    // do hub (a auditoria acha a pasta pelo projectPath).
+    await this.denyPending(projectId, 'o projeto foi fechado');
     this.projectsById.delete(projectId);
     await p.close();
     this.emitProjects();
@@ -243,11 +246,20 @@ export class Hub implements HubApi {
     };
   }
 
+  private async denyPending(projectId: string | null, reason: string): Promise<void> {
+    const src = this.opts.approvals;
+    const mine = (src?.pending() ?? []).filter((a) => projectId === null || a.projectId === projectId);
+    for (const a of mine) src!.answer(a.id, false, reason);
+    // A auditoria roda na continuação de cada check(): deixa ela gravar antes de seguir.
+    if (mine.length) await new Promise((r) => setImmediate(r));
+  }
+
   /** Fecha tudo: os agentes ficam "interrompidos" no histórico de cada projeto. */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     this.emit({ t: 'closing' });
+    await this.denyPending(null, 'o zAgent foi fechado');
     await Promise.all([...this.projectsById.values()].map((p) => p.close()));
     this.projectsById.clear();
     this.offApprovals?.();

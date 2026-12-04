@@ -137,3 +137,23 @@ test('desktop (denylistWithoutHook): guardado sem hook mantém o shell com o blo
   assert.ok(JSON.parse(settingsJson).permissions.allow.includes('Bash'));
   assert.ok(!o.feed(a.id).some((f) => /Guarda de comandos indisponível/.test(f.text)));
 });
+
+test('fechar o projeto recusa as aprovações pendentes dele e audita no projeto', async () => {
+  let hub!: Hub;
+  const guard = createHubGuard(() => hub, DEFAULT_SETTINGS, { reviewer: null, script: '/x/guard-hook.js' });
+  hub = new Hub({ ...guard.options, home: join(mkdtempSync(join(tmpdir(), 'h-')), 'z') });
+  await hub.start();
+  const ws = repo();
+  const p = await hub.openProject(ws);
+  const pend = guard.service.check({ projectId: p.id, agentId: 'a', agentName: 'x', command: 'git push --force origin main', cwd: ws, isolated: true });
+  for (let i = 0; i < 50 && !(await hub.approvals()).length; i++) await new Promise((r) => setTimeout(r, 10));
+  await hub.closeProject(p.id);
+  const d = await pend;
+  assert.equal(d.allow, false);
+  assert.match(d.message, /projeto foi fechado/);
+  assert.equal((await hub.approvals()).length, 0);
+  const last = JSON.parse(readFileSync(join(ws, '.zagent', 'state', 'guard.jsonl'), 'utf8').trim().split('\n').pop()!);
+  assert.equal(last.decision, 'deny');
+  assert.equal(last.by, 'usuario');
+  await hub.close();
+});
