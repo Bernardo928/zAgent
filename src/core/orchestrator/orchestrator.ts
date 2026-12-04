@@ -89,6 +89,11 @@ export interface OrchestratorDeps {
    * do agente estão em modo guardado. undefined = sem hook.
    */
   guardHook?: (agent: AgentRef, ws: Workspace | null) => GuardHook | undefined;
+  /**
+   * Só o app desktop (congelado na v0.2): modo guardado sem hook usa o bloqueio fixo de hoje (DENY_RULES do
+   * backend) em vez de virar "sem comandos". A CLI nunca liga isto: lá, guardado sem hook = sem shell.
+   */
+  denylistWithoutHook?: boolean;
   /** Histórico (ProjectStore): cards, feed, quadro e integrações gravados no projeto. */
   store?: HistorySink;
   /**
@@ -117,6 +122,7 @@ export class Orchestrator {
   private target: ExecutionTarget;
   private backendOf: (id: string) => AgentBackend;
   private guardHookOf?: OrchestratorDeps['guardHook'];
+  private denylistWithoutHook: boolean;
   private store?: HistorySink;
   private gate?: OrchestratorDeps['gate'];
 
@@ -129,6 +135,7 @@ export class Orchestrator {
     this.target = deps.target ?? new TerminalTarget();
     this.backendOf = deps.backend ?? registry;
     this.guardHookOf = deps.guardHook;
+    this.denylistWithoutHook = deps.denylistWithoutHook === true;
     this.store = deps.store;
     this.gate = deps.gate;
   }
@@ -638,7 +645,9 @@ export class Orchestrator {
         } catch (e) {
           this.push(rt, 'stderr', `Erro ao montar a guarda: ${(e as Error).message.split('\n')[0]}`);
         }
-        if (!guardHook) {
+        if (!guardHook && this.denylistWithoutHook) {
+          // Desktop: comandos com o bloqueio fixo (DENY_RULES), sem aprovação.
+        } else if (!guardHook) {
           commands = 'none';
           this.push(rt, 'stderr', 'Guarda de comandos indisponível: este agente roda sem comandos de shell.');
         }

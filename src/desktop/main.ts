@@ -222,6 +222,8 @@ app.whenReady().then(async () => {
     () => settings,
     (ev) => send('agents:event', ev),
     join(app.getPath('userData'), 'run'),
+    // Sem a guarda no desktop: o modo padrão mantém o bloqueio fixo de comandos (DENY_RULES).
+    { denylistWithoutHook: true },
   );
   mcp = await startMcpServer(orch);
   // A interface não pede câmera, microfone, notificações etc.; só copiar texto (botão de merge).
