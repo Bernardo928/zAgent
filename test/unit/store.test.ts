@@ -74,6 +74,23 @@ test('trava: segundo hub fica só leitura; dono morto perde a trava', { skip: !p
   assert.ok(!existsSync(lock));
 });
 
+test('trava: dono zumbi (hub morto que o pai ainda não colheu) perde a trava', { skip: !existsSync('/proc/self/stat') }, async () => {
+  // O `sleep 0` termina e vira zumbi: o pai (o `sleep 5`, após o exec) nunca colhe filhos.
+  // É o que acontece com o hub morto (SIGKILL, OOM, phantom killer do Android) enquanto o `zagent`
+  // que o lançou está bloqueado no `tmux attach`.
+  const { spawn } = await import('node:child_process');
+  const sh = spawn('sh', ['-c', 'sleep 0 & echo $!; exec sleep 5'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    const pid = Number(await new Promise<string>((r) => sh.stdout!.once('data', (b) => r(String(b).trim()))));
+    for (let i = 0; i < 50 && !/\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); i++) await new Promise((r) => setTimeout(r, 20));
+    const lock = join(tmp(), 'lock');
+    writeFileSync(lock, JSON.stringify({ hubId: 'zumbi', pid }));
+    assert.equal(acquireLock(lock, 'hub-novo'), true);
+  } finally {
+    sh.kill('SIGKILL');
+  }
+});
+
 test('ProjectStore: grava agrupado, reabre com ativos como interrompidos, só leitura com outro hub', { skip: !posix }, () => {
   const root = tmp();
   const a = new ProjectStore(root, 'hub-1');

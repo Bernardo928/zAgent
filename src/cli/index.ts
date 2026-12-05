@@ -15,6 +15,7 @@ import { MAIN_PROMPT, mcpConfigJson } from '../core/orchestrator/prompts';
 import { cleanApply, cleanPlan } from '../core/orchestrator/review';
 import { loadSettings, saveSettings, zagentHome } from '../core/settings/store';
 import { liveAgentBranches } from '../core/store/projectStore';
+import { pidAlive } from '../core/store/lock';
 import type { WorkerAgent, WorkerPermission } from '../core/types';
 import { secureDir, writeSecret } from '../core/util/secret';
 import { runIntro, runOutro, type MainAgent } from './intro';
@@ -217,14 +218,7 @@ interface HubInfo {
   startedAt: number;
 }
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
+const alive = pidAlive;
 
 /** O hub desta sessão do tmux (ZAGENT_HUB_SOCK) ou o mais recente vivo. */
 function findHub(): HubInfo | null {

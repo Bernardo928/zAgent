@@ -6,14 +6,24 @@ export interface LockInfo {
   pid: number;
 }
 
-const alive = (pid: number): boolean => {
+/**
+ * O processo existe e não é zumbi. Um hub morto (SIGKILL, OOM, phantom killer do Android) fica zumbi
+ * enquanto o `zagent` que o lançou está preso no `tmux attach` e não o colhe: o kill(pid, 0) ainda dá certo.
+ */
+export const pidAlive = (pid: number): boolean => {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === 'EPERM';
   }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
+  } catch {
+    return true; // sem /proc (macOS etc.): vale o kill
+  }
 };
+const alive = pidAlive;
 
 const read = (path: string): LockInfo | null => {
   try {
