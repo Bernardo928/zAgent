@@ -83,6 +83,9 @@ export function workerSettingsJson(s: WorkerSettings): string {
   return JSON.stringify(r.data, null, 2);
 }
 
+/** Id de sessão do Claude aceito no --resume. */
+export const CLAUDE_SESSION_RE = /^[0-9a-fA-F-]{8,64}$/;
+
 /** Erro de ferramenta que foi recusa (regra, hook da guarda ou falta de aprovação). */
 const BLOCKED_RE = /permission|denied|not allowed|bloque|^PreToolUse:\S+ hook error|requires approval/i;
 
@@ -207,7 +210,12 @@ export const claude: AgentBackend = {
     if (ctx.commands === 'bypass') args.push('--dangerously-skip-permissions');
     else args.push('--permission-mode', 'acceptEdits');
     if (ctx.model) args.push('--model', ctx.model);
-    if (ctx.resumeId) args.push('--resume', ctx.resumeId);
+    if (ctx.resumeId) {
+      // O id vem do .zagent/state, que o repositório pode trazer: "--dangerously-skip-permissions" no lugar
+      // do id viraria flag. Só UUID, e colado com "=".
+      if (!CLAUDE_SESSION_RE.test(ctx.resumeId)) throw new Error(`id de sessão inválido; não retomado: ${short(ctx.resumeId, 80)}`);
+      args.push(`--resume=${ctx.resumeId}`);
+    }
     else args.push('--append-system-prompt', ctx.systemPrompt);
     // Com o padrão (10), uma chave inválida (401) fica minutos tentando de novo.
     const env: Record<string, string> = { CLAUDE_CODE_MAX_RETRIES: process.env.CLAUDE_CODE_MAX_RETRIES || '2' };

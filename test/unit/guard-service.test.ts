@@ -204,3 +204,26 @@ test('cwd real no input (plugin do OpenCode) só piora o nível', async () => {
   assert.equal(v2.level, 'dangerous');
   await p2;
 });
+
+test('auto no hub: o perigoso que o hook pediu passa na hora (política atual, não a do env)', async () => {
+  let policy: 'auto' | 'ask' = 'auto';
+  const { s } = svc({ policy: () => policy });
+  const call = await client(s);
+  assert.equal((await call({ tool_name: 'Bash', input: { command: DANGER } })).behavior, 'allow');
+  policy = 'ask';
+  const p = call({ tool_name: 'Bash', input: { command: DANGER } });
+  await answerNext(s, false);
+  assert.equal((await p).behavior, 'deny');
+});
+
+test('cwd real pior que o do agente: vai à fila, nunca ao revisor', async () => {
+  const calls: string[] = [];
+  const { s } = svc({ reviewer: rev('APROVA', calls) });
+  const call = await client(s);
+  // git push é perigoso nas duas; rm -rf etc só em / (catastrófico lá, seguro no worktree).
+  const p = call({ tool_name: 'Bash', input: { command: 'rm -rf etc', cwd: '/' } });
+  const v = await answerNext(s, false);
+  await p;
+  assert.equal(v.level, 'catastrophic');
+  assert.equal(calls.length, 0);
+});

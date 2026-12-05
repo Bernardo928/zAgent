@@ -16,6 +16,9 @@ export const OPENCODE_DENY: Record<string, 'deny'> = Object.fromEntries(
   DENY_RULES.map((r) => [r.replace(/^Bash\((.*)\)$/, '$1'), 'deny' as const]),
 );
 
+/** Id de sessão do OpenCode aceito no --session (ex.: ses_…). */
+export const OPENCODE_SESSION_RE = /^ses_[A-Za-z0-9]{1,64}$/;
+
 /** Nomes das ferramentas do OpenCode no mesmo formato das do Claude Code, para o resumo e as cores. */
 const OPENCODE_TOOL: Record<string, string> = {
   bash: 'Bash', read: 'Read', edit: 'Edit', write: 'Write', patch: 'Edit', multiedit: 'MultiEdit',
@@ -161,7 +164,11 @@ export const opencode: AgentBackend = {
     if (major(found?.version) >= 2) args.push('--standalone', '--archived');
     // O modelo do OpenCode é "provedor/modelo"; aliases do Claude (sonnet, haiku) não servem aqui.
     if (ctx.model?.includes('/')) args.push('--model', ctx.model);
-    if (ctx.resumeId) args.push('--session', ctx.resumeId);
+    if (ctx.resumeId) {
+      // O id vem do .zagent/state (o repositório pode trazer): nunca deixar virar flag.
+      if (!OPENCODE_SESSION_RE.test(ctx.resumeId)) throw new Error(`id de sessão inválido; não retomado: ${short(ctx.resumeId, 80)}`);
+      args.push(`--session=${ctx.resumeId}`);
+    }
     if (guard) {
       // OPENCODE_CONFIG_CONTENT vence o opencode.json e as pastas .opencode do projeto (docs/pesquisa.md, 2.1).
       // Junta com o que você já passa nela (ex.: provedor); permissões e plugin da guarda vencem.

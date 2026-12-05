@@ -90,7 +90,7 @@ export function createReviewer(o: ReviewerOptions): Reviewer {
   let running = 0;
   const waiting: (() => void)[] = [];
 
-  const run = (prompt: string) =>
+  const run = (prompt: string, ms: number) =>
     new Promise<ReviewResult>((resolve) => {
       // Pasta neutra: o CLAUDE.md do projeto não chega ao revisor.
       const l = backend.oneshotCommand!({ prompt, cwd: tmpdir(), model: o.model ?? 'haiku', jsonSchema: REVIEW_SCHEMA });
@@ -99,7 +99,7 @@ export function createReviewer(o: ReviewerOptions): Reviewer {
       const timer = setTimeout(() => {
         p.kill('SIGKILL');
         resolve(duvida('revisor não respondeu no prazo'));
-      }, timeoutMs);
+      }, ms);
       p.stdout!.on('data', (c) => (out += c));
       p.on('error', (e) => {
         clearTimeout(timer);
@@ -113,11 +113,24 @@ export function createReviewer(o: ReviewerOptions): Reviewer {
       p.stdin!.end(l.stdin ?? '');
     });
 
+  // O prazo conta desde o pedido, inclusive a espera por uma vaga: estourou = DÚVIDA (vai para você).
   const limited = async (prompt: string) => {
-    if (running >= maxConcurrent) await new Promise<void>((r) => waiting.push(r));
+    const deadline = Date.now() + timeoutMs;
+    if (running >= maxConcurrent) {
+      let wake!: () => void;
+      const got = await new Promise<boolean>((r) => {
+        const t = setTimeout(() => r(false), timeoutMs);
+        wake = () => (clearTimeout(t), r(true));
+        waiting.push(wake);
+      });
+      if (!got) {
+        waiting.splice(waiting.indexOf(wake), 1);
+        return duvida('revisor ocupado: sem vaga no prazo');
+      }
+    }
     running++;
     try {
-      return await run(prompt);
+      return await run(prompt, Math.max(1, deadline - Date.now()));
     } finally {
       running--;
       waiting.shift()?.();

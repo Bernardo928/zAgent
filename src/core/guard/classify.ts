@@ -3,7 +3,8 @@
 // o pior trecho vence. Puro: sem I/O.
 
 import { simples, tokenize, type Redir, type Script, type Simple, type Word } from './tokenize';
-import { base, lit, SHELLS, unwrap, type Exec, type Unwrapped } from './unwrap';
+import { base, lit, SHELLS, STDIN, unwrap, type Exec, type Unwrapped } from './unwrap';
+import { DYN_MARK } from './tokenize';
 import {
   alvos, catastrophic, COM_REGRA, cwdsDe, dangerous, escrever, INTERP, makeEnv, regras, relevante, segredo, valorOpcao,
   varPerigosa, type Env, type Finding, type GuardCtx, type Level, type RuleCtx,
@@ -48,9 +49,17 @@ const uniq = (xs: string[]) => {
 export function classify(command: string, ctx: GuardCtx): Verdict {
   const k: K = { env: makeEnv(ctx), achados: [], prof: 0, baixados: new Set() };
   if (FORK.test(command)) k.achados.push(catastrophic('fork bomb'));
+  // espaço sem quebra, barras e letras de largura total parecem ASCII na tela
+  if (/[\u00a0\u2000-\u200a\u202f\u2215\u2044\u29f8\uff01-\uff5e]/.test(command)) k.achados.push(dangerous('caracteres parecidos com ASCII'));
   const p = tokenize(command);
   if (p.error) k.achados.push(dangerous(`não analisável: ${p.error}`));
   walk(p.script, { cwds: [k.env.cwd] }, k);
+  // rm${IFS}-rf${IFS}/: com o IFS padrão, vira espaço; analisa também essa leitura
+  if (/\$\{?IFS\b/.test(command)) {
+    const q = tokenize(command.replace(/\$\{IFS\}|\$IFS\b/g, ' '));
+    k.env.links.clear();
+    walk(q.script, { cwds: [k.env.cwd] }, k);
+  }
   return resumo(k.achados);
 }
 
@@ -101,6 +110,7 @@ function walk(sc: Script, st: Estado, k: K) {
       const procIn = c.redirs.filter((r) => r.op === '<' && r.target.proc).flatMap((r) => r.target.subs.flatMap(simples));
       const rc: RuleCtx = {
         env: k.env, cwds: st.cwds, pipeIn: idx > 0 || procIn.length > 0, heredoc: c.heredoc,
+        pipeLiteral: idx > 0 && !procIn.length ? literal(up[up.length - 1]) : undefined,
         upstream: [...up, ...procIn.map((s) => ({ exec: unwrap(s.words).exec, heredoc: s.heredoc }))],
         stdinFile: c.redirs.some((r) => (r.op === '<' || r.op === '<>') && !r.target.proc),
       };
@@ -138,12 +148,43 @@ function roda(u: Unwrapped, rc: RuleCtx, st: Estado, k: K, prefixo: string) {
     const alvo = emb.via === 'eval' || emb.via === 'trap' ? st : { cwds: cwdsDe(emb.cwd, rc.cwds, k.env) };
     walk(emb.script, alvo, k);
   }
-  // sh/bash lendo heredoc: o corpo é o script
-  if (u.exec?.shellStdin && rc.heredoc !== undefined && !rc.pipeIn) {
-    const p = tokenize(rc.heredoc);
-    if (p.error) add(dangerous(`não analisável (heredoc): ${p.error}`));
+  // sh/bash lendo heredoc, here-string ou um literal pelo pipe (echo … | sh): o texto é o script
+  const texto = rc.pipeIn ? rc.pipeLiteral : rc.heredoc;
+  if (u.exec?.shellStdin && texto !== undefined) {
+    const p = tokenize(texto);
+    if (p.error) add(dangerous(`não analisável (stdin): ${p.error}`));
     walk(p.script, { cwds: cwdsDe(u.exec.cwd, rc.cwds, k.env) }, k);
   }
+  // source <(echo …): o texto do echo é o script
+  if (u.exec && (SHELLS.has(u.exec.name) || u.exec.name === 'source' || u.exec.name === '.'))
+    for (const w of u.exec.words.slice(1))
+      if (w.proc && w.subs.length === 1 && w.subs[0].length === 1 && w.subs[0][0].cmds.length === 1) {
+        const c = w.subs[0][0].cmds[0];
+        const t = c.kind === 'simple' ? literal({ exec: unwrap(c.words).exec, heredoc: c.heredoc }) : undefined;
+        if (t !== undefined) walk(tokenize(t).script, { cwds: cwdsDe(u.exec.cwd, rc.cwds, k.env) }, k);
+      }
+  // echo / | xargs rm -rf: os argumentos vêm do literal do pipe
+  if (u.exec?.stdinArgs && rc.pipeLiteral !== undefined && k.prof < 100) {
+    const t = rc.pipeLiteral.trim();
+    const toks = t.split(/\s+/).filter(Boolean);
+    const ws = u.exec.words.flatMap((w) =>
+      !w.value.includes(DYN_MARK) ? [w] : w.value === DYN_MARK ? toks.map((x) => lit(x)) : [lit(w.value.split(DYN_MARK).join(t))]);
+    roda(unwrap(ws), { ...rc, pipeIn: false, pipeLiteral: undefined }, st, k, `${prefixo}via xargs: `);
+  }
+}
+
+/** Texto literal que um comando manda para o stdout: echo/printf sem variável, cat <<EOF. */
+function literal(up: { exec?: Exec; heredoc?: string } | undefined): string | undefined {
+  const e = up?.exec;
+  if (!e || e.words.some((w) => w.dyn || w.subs.length)) return undefined;
+  if (e.name === 'echo') {
+    let i = 1;
+    while (/^-[neE]+$/.test(e.argv[i] ?? '')) i++;
+    return e.argv.slice(i).join(' ');
+  }
+  if (e.name === 'printf' && e.argv.length === 2) return e.argv[1].replace(/\\n/g, '\n');
+  if (e.name === 'cat' && e.argv.length === 1 && up!.heredoc !== undefined) return up!.heredoc;
+  return undefined;
 }
 
 function destinoCd(c: Simple, cwds: string[], env: Env): string[] {
@@ -151,7 +192,12 @@ function destinoCd(c: Simple, cwds: string[], env: Env): string[] {
   const args = c.words.slice(1).filter((w) => !/^-[LPe@]+$/.test(w.value));
   if (!args.length) return base(c.argv[0]) === 'pushd' ? ['?'] : [env.home];
   if (args[0].value === '-') return ['?'];
-  return alvos(args[0], cwds, env).map((a) => (a.under || a.path === null ? '?' : a.path));
+  const out = alvos(args[0], cwds, env).map((a) => (a.under || a.path === null ? '?' : a.path));
+  // CDPATH=/ cd etc vai para /etc
+  const cdp = c.assigns.map((a) => a.value).find((v) => v.startsWith('CDPATH='));
+  if (cdp && !/^[/.~\u0001]/.test(args[0].value))
+    for (const d of cdp.slice(7).split(':').filter(Boolean)) out.push(...alvos({ ...args[0], value: `${d}/${args[0].value}` }, cwds, env).map((a) => (a.under || a.path === null ? '?' : a.path)));
+  return out;
 }
 
 function redirs(rs: Redir[], cwds: string[], k: K) {

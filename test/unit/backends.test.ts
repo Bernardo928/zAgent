@@ -93,7 +93,7 @@ test('claude: saída do scripts/fake-claude.mjs', () => {
   };
   const ok = run('corrigir o 404');
   assert.equal(ok[0].t, 'session');
-  assert.equal((ok[0] as { model?: string }).model, 'claude-sonnet-5-5');
+  assert.equal((ok[0] as { model?: string }).model, 'modelo-falso');
   const tools = ok.filter((e) => e.t === 'tool').map((e) => (e as { tool: string }).tool);
   assert.deepEqual(tools, ['Glob', 'Read', 'Edit', 'Bash', 'Edit', 'Bash', 'Bash']);
   const errors = ok.filter((e) => e.t === 'tool_error') as Array<{ blocked?: boolean }>;
@@ -170,11 +170,11 @@ test('claude: agente paralelo seguro, sem MCP: isolado do projeto e sem Bash nen
 
 test('claude: agente paralelo com MCP, modelo e sessão retomada', () => {
   const mcp = { url: 'http://127.0.0.1:9/agent/abc123', headers: { Authorization: 'Bearer t' } };
-  const l = claude.workerCommand(ctx({ mcp, model: 'sonnet', resumeId: 'sid-1' }));
+  const l = claude.workerCommand(ctx({ mcp, model: 'sonnet', resumeId: '0f1e2d3c-aaaa-4bbb-8ccc-000000000001' }));
   assert.deepEqual(l.args, [
     '-p', '--output-format', 'stream-json', '--verbose', '--setting-sources', 'user', '--settings', '/run/worker-abc123.json',
     '--strict-mcp-config', '--mcp-config', '/run/worker-abc123.mcp.json', '--permission-mode', 'acceptEdits',
-    '--model', 'sonnet', '--resume', 'sid-1',
+    '--model', 'sonnet', '--resume=0f1e2d3c-aaaa-4bbb-8ccc-000000000001',
   ]);
   assert.deepEqual(JSON.parse(l.files[0].content).permissions.allow, [
     'Read', 'Edit', 'Write', 'Glob', 'Grep', 'TodoWrite', 'Bash', 'mcp__zagent__board_post', 'mcp__zagent__board_read',
@@ -225,7 +225,7 @@ test('opencode: agente paralelo (1.x) com MCP, modelo provedor/modelo e sessão'
   assert.equal(l.bin, process.env.ZAGENT_OPENCODE_BIN);
   assert.deepEqual(l.args, [
     'run', '--format', 'json', '--auto', '--dir', '/proj/.zagent/worktrees/api-abc123',
-    '--model', 'anthropic/claude-x', '--session', 'ses_9',
+    '--model', 'anthropic/claude-x', '--session=ses_9',
   ]);
   assert.deepEqual(l.env, { OPENCODE_CONFIG: '/run/worker-abc123.opencode.json' });
   assert.deepEqual(l.files.map((f) => f.path), ['/run/worker-abc123.prompt.md', '/run/worker-abc123.opencode.json']);
@@ -267,4 +267,16 @@ test('registro: claude e opencode', () => {
   assert.deepEqual(BACKENDS.map((b) => b.id), ['claude', 'opencode']);
   assert.equal(backend('opencode').label, 'OpenCode');
   assert.throws(() => backend('nada'), /desconhecido/);
+});
+
+test('id de sessão do histórico nunca vira flag: inválido = não retoma, com erro', () => {
+  const bad = ['--dangerously-skip-permissions', '-p', 'abc def', 'x'.repeat(100), '../../etc', '12345678; rm -rf /'];
+  for (const id of bad) {
+    assert.throws(() => claude.workerCommand(ctx({ resumeId: id })), /sessão inválido/, id);
+    assert.throws(() => opencode.workerCommand(ctx({ resumeId: id })), /sessão inválido/, id);
+  }
+  assert.throws(() => opencode.workerCommand(ctx({ resumeId: 'ses_--auto' })), /sessão inválido/);
+  const l = claude.workerCommand(ctx({ resumeId: 'ABCDEF01-2345-6789-abcd-ef0123456789' }));
+  assert.ok(l.args.includes('--resume=ABCDEF01-2345-6789-abcd-ef0123456789'));
+  assert.ok(!l.args.includes('--resume'));
 });

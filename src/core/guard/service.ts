@@ -71,15 +71,16 @@ export class GuardService implements ApprovalSource {
   async check(c: GuardCheck): Promise<GuardDecision> {
     const policy = typeof this.o.policy === 'function' ? this.o.policy(c.projectId) : this.o.policy;
     const at = (cwd: string) => classify(c.command, { cwd, agentRoot: c.cwd, isolated: c.isolated, home: this.o.home ?? homedir(), platform: process.platform === 'win32' ? 'win32' : 'posix' });
-    let v = at(c.cwd);
+    const own = at(c.cwd);
+    let v = own;
     if (c.realCwd && c.realCwd !== c.cwd) {
       const r = at(c.realCwd);
-      if (PESO[r.level] > PESO[v.level]) v = r;
+      if (PESO[r.level] > PESO[v.level]) v = { level: r.level, reasons: [`na pasta atual (${c.realCwd})`, ...r.reasons] };
     }
-    // O hook só pede aprovação a partir deste nível (em auto, só o catastrófico).
-    const floor: Level = policy === 'auto' ? 'catastrophic' : 'dangerous';
-    const raised = !!c.asked && PESO[v.level] < PESO[floor];
-    if (raised) v = { level: floor, reasons: ['a guarda pediu aprovação numa pasta diferente da do agente', ...v.reasons] };
+    // O hook (e o plugin) pedem a partir de `dangerous`, em qualquer política: pedido = pelo menos isso.
+    if (c.asked && PESO[v.level] < PESO.dangerous) v = { level: 'dangerous', reasons: ['a guarda pediu aprovação numa pasta diferente da do agente', ...v.reasons] };
+    // Outra pasta conhecida deu nível maior que a do agente: o revisor veria a pasta errada; decide você.
+    const raised = PESO[v.level] > PESO[own.level];
     const shown = showCommand(c.command, 500);
     const done = (allow: boolean, by: AuditEntry['by'], message = '') => {
       try {
