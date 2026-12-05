@@ -1,7 +1,7 @@
 // zagent (CLI): um hub por sessão do tmux com vários projetos em abas; agente principal, shell e monitor por projeto.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, openSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { backend } from '../core/backends/registry';
 import type { GuardHook } from '../core/backends/types';
@@ -15,6 +15,7 @@ import { MAIN_PROMPT, mcpConfigJson } from '../core/orchestrator/prompts';
 import { cleanApply, cleanPlan } from '../core/orchestrator/review';
 import { loadSettings, saveSettings, zagentHome } from '../core/settings/store';
 import { liveAgentBranches } from '../core/store/projectStore';
+import { pidAlive } from '../core/store/lock';
 import type { WorkerAgent, WorkerPermission } from '../core/types';
 import { secureDir, writeSecret } from '../core/util/secret';
 import { runIntro, runOutro, type MainAgent } from './intro';
@@ -217,14 +218,7 @@ interface HubInfo {
   startedAt: number;
 }
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
+const alive = pidAlive;
 
 /** O hub desta sessão do tmux (ZAGENT_HUB_SOCK) ou o mais recente vivo. */
 function findHub(): HubInfo | null {
@@ -391,7 +385,14 @@ async function runHub(p: Parsed): Promise<void> {
 
 // ------------------------------------------------------------------ zagent main / claude / opencode
 /** Roda o agente principal de um projeto; ao sair, avisa o hub (que fecha a aba do projeto). */
-async function runMainAgent(api: RemoteHubApi, projectId: string, agent: MainAgent, extra: string[], guardHook?: GuardHook): Promise<number> {
+async function runMainAgent(
+  api: RemoteHubApi,
+  projectId: string,
+  agent: MainAgent,
+  extra: string[],
+  guardHook?: GuardHook,
+  closeOnExit = true,
+): Promise<number> {
   const ep = await api.mainEndpoint(projectId);
   secureDir(RUN);
   const launch = backend(agent).mainCommand!({
@@ -403,29 +404,77 @@ async function runMainAgent(api: RemoteHubApi, projectId: string, agent: MainAge
     tag: `${projectId}-${process.pid}`,
     guardHook,
   });
-  for (const f of launch.files) writeSecret(f.path, f.content, f.mode);
   const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(launch.bin);
-  const child = spawn(launch.bin, launch.args, { stdio: 'inherit', cwd: ep.cwd, shell, env: { ...process.env, ...launch.env, PWD: ep.cwd } });
+  let child: ReturnType<typeof spawn> | undefined;
   // Aba fechada (q no monitor, kill-window): apaga os arquivos com token e sai junto.
   const bye = () => {
     for (const f of launch.files) rmSync(f.path, { force: true });
-    child.kill('SIGTERM');
+    child?.kill('SIGTERM');
     process.exit(0);
   };
   process.on('SIGHUP', bye);
   process.on('SIGTERM', bye);
-  const code = await new Promise<number>((res) => {
-    child.on('exit', (c) => res(c ?? 0));
-    child.on('error', (e) => {
-      process.stderr.write(`Não consegui abrir o ${AGENT_LABEL[agent]}: ${e.message}\n`);
-      res(1);
+  let code: number;
+  for (;;) {
+    // Os arquivos com token são recriados a cada tentativa (e apagados entre elas).
+    for (const f of launch.files) writeSecret(f.path, f.content, f.mode);
+    const started = Date.now();
+    const c = spawn(launch.bin, launch.args, { stdio: 'inherit', cwd: ep.cwd, shell, env: { ...process.env, ...launch.env, PWD: ep.cwd } });
+    child = c;
+    code = await new Promise<number>((res) => {
+      c.on('exit', (n) => res(n ?? 0));
+      c.on('error', (e) => {
+        process.stderr.write(`Não consegui abrir o ${AGENT_LABEL[agent]}: ${e.message}\n`);
+        res(1);
+      });
     });
-  });
-  for (const f of launch.files) rmSync(f.path, { force: true });
+    child = undefined;
+    for (const f of launch.files) rmSync(f.path, { force: true });
+    // Saída normal (/exit depois de usar): segue o fluxo de sempre.
+    // Saída rápida ou com erro (ex.: "No, exit" na tela de confiança do Claude): não fecha o projeto.
+    if ((Date.now() - started >= QUICK_EXIT_MS && code === 0) || !process.stdin.isTTY) break;
+    const secs = Math.round((Date.now() - started) / 1000);
+    try {
+      appendFileSync(join(HOME, 'hub.log'), `${new Date().toISOString()} agente principal (${agent}) do projeto ${projectId} saiu com código ${code} após ${secs}s; aba mantida\n`, { mode: 0o600 });
+    } catch { /* sem log */ }
+    process.stderr.write(
+      `\n\nO ${AGENT_LABEL[agent]} fechou (código ${code}).\n` +
+        (agent === 'claude' ? "Se foi na tela 'Do you trust the files in this folder?', escolha 'Yes, I trust this folder' (o padrão 'No, exit' fecha o Claude).\n" : '') +
+        'Enter abre de novo · q fecha a aba\n',
+    );
+    if ((await readRetryKey()) === 'q') break;
+  }
   // /exit: fecha só este projeto (os agentes dele ficam interrompidos).
-  await Promise.race([api.mainExited(projectId).catch(() => {}), new Promise((r) => setTimeout(r, 8000))]);
+  if (closeOnExit) await Promise.race([api.mainExited(projectId).catch(() => {}), new Promise((r) => setTimeout(r, 8000))]);
   api.close();
   return code;
+}
+
+const QUICK_EXIT_MS = 20_000;
+
+/** Espera Enter (relança) ou q (fecha a aba), descartando as teclas que já estavam no buffer. */
+function readRetryKey(): Promise<'enter' | 'q'> {
+  const stdin = process.stdin;
+  return new Promise((res) => {
+    let armed = false;
+    const onData = (d: Buffer) => {
+      if (!armed) return; // tecla que já estava no buffer (ex.: Enter vazado)
+      const k = d.toString();
+      if (k === 'q' || k === 'Q' || k === '\x03') done('q');
+      else if (k === '\r' || k === '\n') done('enter');
+    };
+    const done = (r: 'enter' | 'q') => {
+      clearTimeout(t);
+      stdin.off('data', onData);
+      stdin.setRawMode(false);
+      stdin.pause();
+      res(r);
+    };
+    stdin.setRawMode(true);
+    stdin.on('data', onData);
+    stdin.resume();
+    const t = setTimeout(() => (armed = true), 300);
+  });
 }
 
 /** Hook da guarda do agente principal (pasta = o projeto, sem isolamento). */
@@ -446,7 +495,10 @@ async function runAttach(p: Parsed, agent: MainAgent): Promise<void> {
   const api = await connectHub();
   if (!api) die('Nenhum zAgent rodando. Abra outro terminal e rode `zagent monitor` primeiro (ou só `zagent`, com tmux).');
   const v = await api.openProject(p.cwd);
-  const code = await runMainAgent(api, v.id, agent, p.extra, await mainGuard(api, v.id));
+  // Hub com tmux: o projeto tem a aba dele, com o próprio agente principal. Este é um a mais, então
+  // sair dele não fecha o projeto (nem a sessão inteira, se for a última aba).
+  const inTmuxHub = !!findHub()?.session;
+  const code = await runMainAgent(api, v.id, agent, p.extra, await mainGuard(api, v.id), !inTmuxHub);
   if (!p.noIntro && process.stdout.isTTY) await runOutro({ theme: loadSettings(HOME).settings.ui.theme });
   process.exit(code);
 }
@@ -567,9 +619,33 @@ async function openInRunningHub(path: string): Promise<boolean> {
   return true;
 }
 
+/**
+ * Um zAgent já roda numa sessão do tmux (desanexada com Ctrl+b d, ou aberta em outro terminal): abre o
+ * projeto numa aba de lá e anexa. Um segundo hub veria o projeto só para leitura (a trava é do primeiro).
+ */
+async function attachRunningHub(path: string): Promise<boolean> {
+  const h = findHub();
+  if (!h?.session || tmux('has-session', '-t', h.session).status !== 0) return false;
+  const api = await connectHub();
+  if (!api) return false;
+  const v = await api.openProject(path);
+  api.close();
+  selectProjectWindow(v.id);
+  if (process.env.TMUX) {
+    tmux('switch-client', '-t', h.session);
+    return true;
+  }
+  spawnSync('tmux', ['-u', 'attach-session', '-t', h.session], { stdio: 'inherit' });
+  if (tmux('has-session', '-t', h.session).status === 0) {
+    process.stdout.write(`O zAgent continua rodando em segundo plano. Para voltar: tmux attach -t ${h.session}\n`);
+  }
+  return true;
+}
+
 async function runAll(p: Parsed): Promise<void> {
   // Já dentro de uma sessão do zAgent: abre o projeto numa aba nova desta sessão.
   if (process.env.ZAGENT_HUB_SOCK && (await openInRunningHub(p.cwd))) return;
+  if (!process.env.ZAGENT_HUB_SOCK && (await attachRunningHub(p.cwd))) return;
   const agent = await chooseAgent(p);
   if (!agent) return;
   p.agent = agent;
@@ -599,7 +675,9 @@ async function runAll(p: Parsed): Promise<void> {
     process.argv[1], 'hub', '--session', session, '--open', p.cwd, '--ready-file', ready, '--agent', agent, '--layout', layout,
     ...(p.terminal === false ? ['--no-terminal'] : []), ...p.flagArgs, '--', ...p.extra,
   ];
-  const logFd = openSync(join(HOME, 'hub.log'), 'a', 0o600);
+  const hubLog = join(HOME, 'hub.log');
+  const logFd = openSync(hubLog, 'a', 0o600);
+  const logStart = fstatSync(logFd).size;
   // COLORTERM entra no ambiente da sessão (sem ele, tudo cai em 256 cores).
   const child = spawn(process.execPath, args, {
     detached: true,
@@ -623,9 +701,28 @@ async function runAll(p: Parsed): Promise<void> {
     // Desanexou (Ctrl+B d)? Então o zAgent continua rodando: só avisa como voltar.
     if (tmux('has-session', '-t', session).status === 0) {
       process.stdout.write(`O zAgent continua rodando em segundo plano. Para voltar: tmux attach -t ${session}\n`);
+    } else if (hubErrorSince(hubLog, logStart)) {
+      process.stderr.write(`O zAgent fechou por causa de um erro. Detalhes em: ${hubLog}\n`);
     } else if (!p.noIntro) {
       await runOutro({ theme: loadSettings(HOME).settings.ui.theme });
     }
+  }
+}
+
+/** O hub registrou erro (stack trace) no log desde o início desta sessão? */
+function hubErrorSince(file: string, from: number): boolean {
+  try {
+    const fd = openSync(file, 'r');
+    try {
+      const len = Math.max(0, fstatSync(fd).size - from);
+      const buf = Buffer.alloc(Math.min(len, 1 << 20));
+      readSync(fd, buf, 0, buf.length, from);
+      return /\b\w*Error\b[:\s]|^\s+at /m.test(buf.toString('utf8'));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
   }
 }
 

@@ -367,13 +367,13 @@ export class Hub implements HubApi {
     return out;
   }
 
-  async getSettings(): Promise<{ settings: ZSettings; warnings: string[] }> {
-    return structuredClone(this.cfg);
+  async getSettings(): Promise<{ settings: ZSettings; warnings: string[]; workerAgent: AgentId }> {
+    return { ...structuredClone(this.cfg), workerAgent: this.workerAgent() };
   }
 
   async saveSettings(settings: ZSettings): Promise<{ settings: ZSettings; warnings: string[] }> {
     this.cfg = saveSettings(settings, this.home);
-    this.emit({ t: 'settings', ...structuredClone(this.cfg) });
+    this.emit({ t: 'settings', ...structuredClone(this.cfg), workerAgent: this.workerAgent() });
     this.kickAll(); // o limite pode ter subido
     return structuredClone(this.cfg);
   }
