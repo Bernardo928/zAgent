@@ -12,7 +12,10 @@ LANG=C.UTF-8 tmux -u new-session -d -s outer -x 190 -y 50 "env -u TMUX ZAGENT_HO
 sleep 4
 S=$(tmux ls -F '#{session_name}' | grep '^zagent-' | head -1)
 echo "sessão interna: $S"
-L="$S:0.0"
+# Painéis pelo rótulo @zlabel (a ordem muda com o layout e com o painel de terminal).
+pane() { tmux list-panes -s -t "$S" -F '#{@zlabel}|#{pane_id}' | grep "^$1|" | cut -d'|' -f2 | head -1; }
+L=$(pane 'Claude Code')
+M=$(pane 'Agentes')
 # Espera o Claude ficar pronto, aceitando as telas de primeiro uso.
 for i in $(seq 1 30); do
   sleep 1.5
@@ -31,8 +34,8 @@ for i in $(seq 1 60); do
   sleep 5
   T=$(tmux capture-pane -p -t "$L" | grep -v "^[[:space:]]*$" | tail -15)
   if grep -q 'Enter to confirm' <<<"$T"; then tmux send-keys -t "$L" Enter; fi
-  R=$(tmux capture-pane -p -t "$S:0.1")
-  N=$(grep -cE 'CONCLUÍDO|FALHOU' <<<"$R")
+  R=$(tmux capture-pane -p -t "$M")
+  N=$(grep -cE 'CONCLUÍDO|FALHOU|PRONTO|ERRO' <<<"$R")
   echo "$i concluídos=$N"
   if [ "$N" -ge 2 ]; then sleep 30; break; fi
 done

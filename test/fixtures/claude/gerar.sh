@@ -14,7 +14,8 @@
 #
 # Nas fixtures, o caminho da HOME temporária vira <HOME>, e a forma usada nos nomes de
 # pasta de ~/.claude/projects (cada caractere fora de [a-zA-Z0-9] trocado por "-") vira
-# <HOME_SANITIZADO>.
+# <HOME_SANITIZADO>. IDs completos de modelo (claude-<família>-<versão>, com ou sem data)
+# viram <MODELO>: o repositório não guarda IDs de modelo, só o alias da CLI (ex.: haiku).
 set -euo pipefail
 
 FX=$(cd "$(dirname "$0")" && pwd)
@@ -93,6 +94,8 @@ for f in sessao-normal.jsonl ferramenta-recusada.jsonl erro.jsonl resume.jsonl d
     // Do mais específico para o mais geral: a HOME fica dentro da BASE.
     for (const [from, to] of [[home, "<HOME>"], [san(home), "<HOME_SANITIZADO>"], [base, "<BASE>"], [fx, "<FIXTURES>"]])
       t = t.split(from).join(to);
+    // ID completo de modelo (família + versão, com data ou sufixo @data opcionais).
+    t = t.replace(/claude-(?:opus|sonnet|haiku|fable)-\d+(?:[-.]\d+)*(?:@\d+)?/g, "<MODELO>");
     fs.writeFileSync(dst, t);
   ' "$BASE/$f" "$FX/$f" "$H" "$BASE" "$FX"
 done

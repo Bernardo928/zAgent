@@ -1,0 +1,66 @@
+# Nunca usa tokens reais: os testes rodam com o claude falso (scripts/fake-claude.mjs).
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: tmux e xvfb
+        run: sudo apt-get update && sudo apt-get install -y tmux xvfb
+      - run: npm ci
+      # O Electron 45 baixa o binário no primeiro uso; aqui, antes dos testes.
+      - name: Electron
+        run: node node_modules/electron/install.js
+      # claude e opencode de verdade, em versões fixas, para os e2e da guarda e do OpenCode.
+      # Nenhum teste usa token real: o claude fala com uma API falsa local, o revisor do guard
+      # é o claude falso (ZAGENT_CLAUDE_BIN) e o opencode usa um provedor falso.
+      - name: claude e opencode
+        run: npm install -g @anthropic-ai/claude-code@2.1.337 opencode-ai@1.19.6
+      # Na primeira execução, dois opencode em paralelo disputam a criação do banco local
+      # (falha "Failed query: CREATE TABLE"). Uma chamada sozinha antes cria o banco.
+      - name: aquecer o opencode
+        run: timeout 120 opencode models > /dev/null
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test
+      # Modo estrito: se a guarda ou o OpenCode pularem (binário ausente), o CI falha.
+      - run: npm run test:e2e
+        env:
+          ZAGENT_E2E_STRICT: '1'
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm audit --audit-level=high
+
+  # macOS só por disparo manual, para não gastar os minutos do Actions.
+  macos:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test

@@ -2,10 +2,15 @@
 // Usa o claude falso (scripts/fake-claude.mjs), que escreve arquivos e usa o quadro pelo MCP de verdade.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { execSync } from 'node:child_process';
+import { execSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+
+if (spawnSync('tmux', ['-V']).status !== 0) {
+  console.log('PULADO: tmux não instalado.');
+  process.exit(77);
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failures = 0;
@@ -69,7 +74,7 @@ await call('spawn_agents', { agents: [
   { name: 'depende', task: 'Usa o resultado de quebra.', after: ['quebra'] },
 ] });
 const skip = await call('wait_agents', { ids: ['quebra', 'depende'], timeout_seconds: 60 });
-check(/## quebra .*— failed/.test(skip) && /## depende .*— stopped/.test(skip) && /Pulado/.test(skip), 'dependente é pulado quando a etapa anterior falha');
+check(/## quebra .*— failed/.test(skip) && /## depende .*— skipped/.test(skip) && /Pulado/.test(skip), 'dependente é pulado quando a etapa anterior falha');
 
 // 4) Quadro pelo principal.
 await call('board_post', { text: 'lembrem de rodar os testes', to: 'todos' });

@@ -1,137 +1,251 @@
 # zAgent
 
-App desktop com um **Claude Code principal** já aberto. Quando você pede para usar vários agentes
-("use 3 agentes: um na API, um no front, um nos testes"), cada agente abre num **card ao lado**,
-onde dá para acompanhar tudo ao vivo: comandos, arquivos editados, erros, bloqueios, custo e resultado.
+O zAgent põe o **Claude Code** ou o **OpenCode** no terminal com um painel ao lado para cada agente
+paralelo. Você conversa com o agente principal como sempre. Quando pede trabalho em paralelo ("use 3
+agentes: um na API, um no front, um nos testes"), cada agente roda no próprio `git worktree` e vira um
+card no monitor. Lá você acompanha comandos, arquivos, erros, custo e resultado, aprova comandos
+perigosos, vê o diff e junta a branch quando quiser.
 
 ```
-┌──────────────────────────────┬──────────────────────────────┐
-│ Claude Code (principal)      │ ● api        rodando  1m12s  │
-│                              │   Bash  npm test             │
-│ > use 2 agentes para...      │   Edit  src/routes/users.ts  │
-│                              ├──────────────────────────────┤
-│                              │ ● front      concluído       │
-│                              │   1 file changed, 6 ins(+)   │
-└──────────────────────────────┴──────────────────────────────┘
+ z  zagent 1/2  ▸1 ✓1                        ! 1 aprovação
+❯ ▸ api  RODANDO  2:51                            ! aprovar
+  │   Bash npm run build
+  │ pedido git push origin zagent/api
+  │ ! Esperando você aprovar. Tecle a.
+  ✓ front  PRONTO  6:40
+  │ +42 -7 em 3 arquivos                           US$ 0,21
+ a aprovar (1)  s parar  d diff  enter abrir        ? ajuda
 ```
 
-## Duas versões: 
+## O que a v0.2 faz
 
-- **Desktop** (Electron): `npm start`
-- **CLI** (terminal, via tmux): `zagent`, com o Claude à esquerda e o monitor de agentes à direita
+- **Vários projetos numa sessão do tmux.** Um processo (o hub) serve todos. Em tela larga, cada projeto é
+  uma aba com o agente, um terminal seu e o monitor. Em tela estreita (celular), cada projeto tem a aba
+  `Trabalho·<projeto>` e uma aba `Agentes` mostra o monitor do projeto em foco (`[` e `]` trocam).
+- **Guarda de comandos** nos agentes paralelos: cada comando de shell é classificado antes de rodar
+  (seguro, perigoso ou catastrófico). Veja [Guarda de comandos](#guarda-de-comandos).
+- **Fila de aprovações** global (tecla `a`), com os caracteres invisíveis do comando à mostra, o motivo
+  do revisor de comandos e o prazo.
+- **Diff** (`d`), **juntar com prévia** (`M`), **apagar** (`D`) e **limpeza** (`C`) de worktrees e branches,
+  sempre com confirmação proporcional ao que se perde.
+- **Histórico** em `.zagent/state/`: ao reabrir, agentes que rodavam aparecem como **INTERROMPIDO** e
+  `r` os retoma pela sessão salva.
+- **Coordenação:** etapas com dependência, quadro de mensagens entre agentes (`b`) e integração dos
+  prontos numa branch nova com um revisor que roda build e testes (`i`).
+- **Temas:** Portal, Aurora, Nebulosa, Grafite e Alto contraste, para o portal, o monitor e as abas.
+  Funciona em 24 bits, 256 cores, 16 cores e sem cor (`NO_COLOR=1`). Com `TERM=dumb` ou locale sem
+  UTF-8, os símbolos viram ASCII.
 
-Os dois usam o mesmo orquestrador, o mesmo servidor MCP e as mesmas regras de segurança.
+## Instalar
 
-## Como funciona: 
+Requisitos: Node 20+, git, **tmux 3.2+** e pelo menos um agente instalado e logado:
 
-1. O terminal da esquerda é o `claude` normal, num PTY real. Ele roda com um servidor MCP local do
-   zAgent (`spawn_agents`, `wait_agents`, `agent_status`, `agent_log`, `message_agent`, `stop_agent`)
-   e com uma instrução para usar essas ferramentas em vez dos subagentes internos, que ficam invisíveis.
-2. Cada agente paralelo é um processo `claude -p --output-format stream-json` separado. O zAgent lê
-   esse stream e desenha o card.
-3. **Cada agente roda num `git worktree` com branch própria** (`zagent/<nome>-<id>`, em `.zagent/worktrees/`).
-   Os agentes não pisam uns nos outros, e a sua `main` só muda quando você fizer merge.
-4. Quando terminam, o Claude principal recebe o resumo de cada um (resultado, diff, commits) e
-   **pergunta antes de fazer merge**.
-
-## Coordenação entre agentes
-
-Peça em linguagem normal, por exemplo: *"um agente cria a API; depois dele, outro faz o front; em paralelo, outro escreve a documentação; no fim junte e revise"*. O agente principal usa três recursos:
-
-- **Etapas com dependência:** um agente pode esperar outros (`after`). Enquanto espera, o card mostra **ESPERANDO**. Quando as etapas anteriores terminam, o zAgent junta as branches delas no worktree dele, e ele começa já com aquele código e com o resultado delas na tarefa. Se uma etapa falhar, quem depende dela é **pulado**. Dependência circular ou inexistente é recusada logo no pedido.
-- **Quadro de mensagens:** cada agente tem um endpoint MCP só dele, com o próprio token. Por ele, o agente lê e publica avisos (`board_read` / `board_post`), por exemplo "mudei a rota para /v2/users". As mensagens aparecem nos cards (`msg`). O agente principal também pode mandar aviso para um agente que está rodando. Os agentes leem o quadro quando decidem ler (são instruídos a ler no começo e no fim); ele não interrompe ninguém.
-- **Juntar + verificar** (`integrate_agents`, ou a tecla `i` no monitor): junta as branches concluídas numa branch nova `zagent/integracao-…`. Branch com conflito fica de fora e é listada, em vez de sobrescrever trabalho. Depois abre um agente **revisor** nessa branch, que roda build e testes e corrige só problemas de integração. A `main` nunca é tocada: o merge final é seu.
-- O zAgent commita sozinho o que um agente deixou sem commit, para que a branch dele carregue todo o trabalho.
-
-## Rodar
-
-Requisitos: Node 20+, git e o [Claude Code](https://code.claude.com) instalado e logado (`claude` no PATH).
+- Claude Code: `npm install -g @anthropic-ai/claude-code`
+- OpenCode: `npm install -g opencode-ai`
 
 ```bash
-npm install
-npm start
-```
-
-Na primeira vez, o `claude` pode mostrar as telas de boas-vindas e de "confiar nesta pasta". Elas
-aparecem no terminal da esquerda, normalmente.
-
-- **Windows/macOS:** o `node-pty` já vem pré-compilado.
-- **Linux:** o `npm install` compila o `node-pty` (precisa de `make`, `g++` e `python3`).
-
-### CLI
-
-```bash
+git clone <este repositório> && cd zAgent
 npm install
 npm run build
-npm link            # deixa o comando `zagent` disponível no terminal
-cd ~/meu-projeto
-zagent              # ou: zagent --model sonnet --max 3
+npm link            # deixa o comando `zagent` disponível
 ```
 
-- **Abertura:** um portal animado em azul, roxo e branco, seguido da pergunta *"Qual modelo escolher?"*, com **Claude Code** e **OpenCode**. Use `←→` (ou `1`/`2`) e `enter`. Qualquer tecla pula a animação. A escolha fica salva; `--agent claude|opencode` pula a tela e `--no-intro` pula só a animação.
-- **OpenCode:** se você escolher OpenCode, o agente principal **e os agentes paralelos** rodam no OpenCode, cada um no próprio worktree, ao mesmo tempo. O zAgent passa uma config própria para cada um (`OPENCODE_CONFIG`) sem alterar a sua: permissões com a mesma lista de bloqueio e as instruções de agente paralelo. O modelo dos agentes usa o formato do OpenCode (`--model anthropic/claude-sonnet-5-5`); sem `--model`, vale o padrão da sua config do OpenCode. Para misturar, use `--workers claude` ou `--workers opencode`.
-- **`/exit` no agente principal fecha o zAgent inteiro**, e os agentes que estiverem rodando são parados. Na saída, o portal se fecha: a espiral acelera, encolhe até um clarão e aparece "até a próxima" (qualquer tecla pula; `--no-intro` desliga as duas animações). Se você só desanexar do tmux (`Ctrl+B d`), o zAgent continua rodando e mostra como voltar.
-- Precisa do **tmux** (`brew install tmux` / `apt install tmux`). O mouse funciona: clique para trocar de painel e arraste a borda para redimensionar.
-- **Android (Termux / proot-distro):** só a CLI funciona. O Electron não existe para Android, então o `npm install` pula o app desktop sozinho. Dentro do proot (Debian/Ubuntu), use o Node da distro, não o do Termux: `node -p process.platform` precisa responder `linux`.
-- **Sem tmux (Windows):** rode `zagent monitor` num terminal e `zagent claude` em outro, na mesma pasta. No Windows Terminal, `Alt+Shift+D` divide a janela.
-- **Seu terminal:** além do agente e do monitor, abre um terminal normal na pasta do projeto, para você rodar comandos. Em tela larga fica tudo numa tela: agente em cima, terminal embaixo, monitor à direita. Em tela estreita, como no celular, vira duas abas na barra de baixo: **Trabalho** (agente + terminal) e **Agentes** (monitor). Toque na aba para trocar. Use `--layout wide|narrow` para forçar um dos dois e `--no-terminal` para não abrir o terminal. Um `exit` no terminal só fecha esse painel.
-- **Teclas do monitor:** `↑↓` escolhe o agente · `enter` abre o log completo · `s` para · `m` manda mensagem · `n` abre um agente na mão · `x` fecha o card · `c` mostra o comando de merge · `q` sai (para os agentes e fecha a sessão).
-- O monitor toca o sino do terminal quando um agente termina ou falha.
-- `zagent help` lista todas as opções. O padrão fica em `~/.zagent/settings.json`.
+**Android (Termux / proot-distro):** funciona com o Node da distro dentro do proot
+(`node -p process.platform` precisa responder `linux`). O app desktop é pulado sozinho.
 
-### Desktop
+**Sem tmux (Windows):** rode `zagent monitor` num terminal e `zagent claude` (ou `zagent opencode`) em
+outro, na mesma pasta.
 
-Clique no caminho no topo para trocar a pasta do projeto. Use `Ctrl+B` para mostrar ou ocultar o painel de agentes.
+## Uso
 
-## Segurança: o que protege e o que não protege
+```bash
+cd ~/meu-projeto
+zagent                       # portal, escolha do agente e a sessão do tmux
+zagent open ~/outro-projeto  # abre outro projeto numa aba nova da sessão que já roda
+zagent clean                 # lista worktrees e branches zagent/* (simulação)
+zagent clean --yes           # apaga as já juntadas e limpas
+zagent clean --yes --force   # apaga também as não juntadas (nunca as de agente rodando)
+zagent help                  # todas as opções
+```
 
-Configurações → Permissões dos agentes:
+Opções úteis: `--agent claude|opencode` (pula o menu), `--model <modelo>` (dos paralelos, por exemplo
+`sonnet`), `--max <n>`, `--layout wide|narrow`, `--no-intro`, `--no-terminal`,
+`--permission safe|standard|full`. Uma flag vale só até fechar o zAgent; as configurações mostram
+`(nesta sessão: …)` ao lado do campo.
 
-| Modo | O que o agente pode fazer |
+- **Portal:** qualquer tecla pula a animação. `↑↓` escolhem, `enter` abre. "Cor do portal" troca o tema
+  com prévia ao vivo. "Configurações" abre a tela de configurações.
+- **`/exit` no agente principal** fecha só a aba daquele projeto. Os agentes dele param e ficam
+  INTERROMPIDO. Fechar a última aba encerra o zAgent.
+- **`q` no monitor** sai do zAgent. Se algo se perde (agentes rodando, aprovações pendentes), ele
+  pergunta antes. Para sair sem parar nada, desanexe do tmux: `Ctrl+b d`.
+
+### Teclas do monitor
+
+| Tecla | Ação |
 |---|---|
-| Seguro | Ler e editar arquivos. Não roda comandos (nem testes). |
-| **Padrão** | Editar e rodar comandos, menos os bloqueados: `git push`, `reset --hard`, `clean`, `rebase`, `rm -rf`, `sudo`, `DROP`/`TRUNCATE`, `prisma migrate reset`… |
-| Total | `--dangerously-skip-permissions`. Só use em projeto descartável. |
+| `↑ ↓` `k j` `tab` | escolher agente (`g` `G` primeiro e último) |
+| `enter` | abrir ou fechar o detalhe |
+| `s` | parar (ou cancelar, se na fila) |
+| `m` | mensagem para agente pronto, com erro ou parado (continua a sessão) |
+| `r` | retomar agente interrompido |
+| `n` | novo agente |
+| `x` | arquivar o card (worktree e branch ficam) |
+| `d` | diff da branch do agente |
+| `M` | juntar na branch do projeto, com prévia (sem push) |
+| `D` | apagar worktree e branch |
+| `C` | limpeza de worktrees e branches |
+| `i` | integrar os prontos numa branch nova, com revisor |
+| `a` | aprovações de comandos (todas as abas) |
+| `b` | quadro de mensagens |
+| `o` | abrir projeto; `[` `]` projeto anterior e próximo |
+| `,` | configurações |
+| `?` | ajuda da tela atual |
+| `q` | sair; `Ctrl+C` sempre pede confirmação |
 
-Seja realista sobre esses limites:
-- O bloqueio de comandos compara padrões de texto. É uma rede de segurança, **não uma garantia**:
-  `bash -c "..."` ou um script podem contornar. A proteção de verdade é o worktree isolado.
-- O worktree isola **arquivos**. Ele **não isola banco de dados, portas nem serviços externos**. Dois
-  agentes rodando migrações no mesmo banco ainda se atropelam. Use bancos de teste.
-- O worktree é criado a partir do último commit. **Mudanças não commitadas na sua pasta não vão para os agentes.**
-- Se o projeto não for um repositório git (ou não tiver commits), os agentes rodam na mesma pasta, e o card mostra "sem isolamento".
+Maiúsculas mexem no git ou apagam e sempre confirmam. `esc` volta e nunca confirma nada. Para trabalho
+não juntado, a confirmação pede que você digite o nome do agente.
+
+## Configurações
+
+Ficam em `~/.zagent/settings.json` e se editam pela tecla `,` no monitor (ou pelo portal). Cada mudança
+grava na hora. Seções: **Agentes** (quais aparecem no menu, agente principal padrão, agente dos
+paralelos, modelos), **Comandos** (política da guarda, prazo para aprovar de 1 a 60 min, comandos dos
+paralelos), **Limite** (agentes ao mesmo tempo, de 1 a 12, somando todos os projetos), **Aparência**
+(tema) e **Abas** (layout).
+
+Ficam só no arquivo: `guard.reviewer` (agente, modelo e prazo do revisor de comandos), `workers.isolate`,
+`ui.intro` e `ui.terminalPane`.
+
+**Migração do v1:** um `settings.json` da v0.1 (sem `version`) é convertido na primeira leitura:
+`mainAgent`, `workerAgent`, `workerModel`, `maxConcurrent` e `isolate` mudam de lugar;
+`workerPermission` vira a política (`safe` → sem comandos, `standard` → revisão por agente,
+`full` → sim automático). Campo inválido volta ao padrão, e a tela de configurações avisa qual era o
+valor antigo.
+
+## Guarda de comandos
+
+Cada comando de shell de um agente paralelo passa por um classificador antes de rodar. No Claude Code,
+por um hook do zAgent. No OpenCode, por um plugin do zAgent. O classificador desembrulha `sudo`, `env`,
+`xargs`, `sh -c`, `eval`, `find -exec`, `git -C` e semelhantes, e dá um nível:
+
+| Nível | Exemplos | O que acontece |
+|---|---|---|
+| seguro | `npm test`, `git status`, ler e editar no worktree | roda |
+| perigoso | `git push`, `curl … \| sh`, apagar fora do worktree, `sudo` | depende da política |
+| catastrófico | `rm -rf ~`, apagar o disco, fork bomb | sempre vai para a sua aprovação |
+
+Políticas (Configurações › Comandos):
+
+- **Revisão por agente** (padrão): um revisor de comandos (o modelo `haiku`, por padrão) aprova ou
+  recusa cada comando perigoso. Na dúvida, pergunta a você. Ele gasta um pouco do seu plano. A resposta
+  fica em cache por 10 minutos para o mesmo agente e o mesmo comando. Ele nunca decide comandos
+  catastróficos.
+- **Perguntar:** você aprova cada comando perigoso na fila (`a`).
+- **Sim automático:** o perigoso roda sozinho; o catastrófico continua indo para você.
+
+Na **fila de aprovações** (`a`), o comando aparece inteiro, com caracteres invisíveis e de controle
+(bidi, zero-width, escapes) mostrados como `\u{…}`. Um comando cortado só pode ser aprovado depois de
+visto inteiro. Catastrófico pede que você digite `aprovar`. Sem resposta no prazo (10 min por padrão),
+o comando é recusado e o agente recebe o motivo. Sem conexão com o hub, todo comando perigoso é recusado.
+
+Toda decisão vai para a **auditoria** em `<projeto>/.zagent/state/guard.jsonl`.
+
+### Limites honestos
+
+A guarda no modo Terminal **evita acidentes; ela não segura um agente mal-intencionado.** Os agentes
+rodam como você, na sua máquina. Exemplos do que ela não pega:
+
+- **Comando inofensivo que roda código que o agente escreveu.** O agente muda o script `test` do
+  `package.json` (ou um `Makefile`, um hook do git) e depois roda `npm test`, que é "seguro".
+- **O classificador não lê o disco.** Ele não segue symlinks, não lê o conteúdo de scripts e não
+  conhece os aliases do seu git (`git p` pode ser um push).
+- **O código do agente roda na sua máquina depois do merge.** Depois de juntar, o seu próximo
+  `npm install` ou `npm test` roda o que o agente escreveu. Leia o diff com `d` antes de juntar com `M`.
+- **OpenCode:** plugins do próprio projeto rodam junto com o do zAgent e podem alterar o comando depois
+  da checagem.
+- **Mods e configurações do usuário** (hooks ou permissões no seu `~/.claude`, por exemplo) podem
+  aprovar o que o hook do zAgent recusou.
+- O worktree isola **arquivos**. Ele não isola banco de dados, portas, rede nem serviços externos. Use
+  bancos de teste.
+- O worktree sai do último commit: mudanças não commitadas na sua pasta não chegam aos agentes.
+- Projeto sem git: os agentes trabalham direto na pasta (o card mostra `sem isolamento`).
+- Os agentes rodam como o seu usuário, então conseguem ler os arquivos 0600 de `~/.zagent/run/`
+  (tokens do MCP). O token que aprova comandos não é entregue aos agentes por padrão: as decisões só
+  saem da TUI pelo socket de controle. Mas um agente que roda código seu (`node x.js`) consegue
+  chegar a ele (lendo o token do `zagent main` e abrindo um projeto para pegar o token do novo
+  monitor) e aprovar os próprios comandos. Fechar essa brecha fica para a v0.3.
+- Na política `Sim automático`, a guarda decide pela pasta que o agente diz estar, não pela pasta
+  real depois de um `cd`; nos testes nenhum caso real escapou, mas a garantia é só dos testes.
+- O histórico `.zagent/state` de um repositório clonado não é confiável: o zAgent só usa registros que
+  passam na checagem (caminho real dentro de `.zagent`, sem symlink, branch `zagent/*`, ids de sessão
+  no formato esperado), mas não abra projetos de origem duvidosa achando que o histórico é seguro.
+- Merges e commits automáticos do zAgent rodam sem os hooks do repositório (`core.hooksPath=/dev/null`,
+  `--no-verify`): seus hooks de pre-commit não rodam nesses commits.
+- OpenCode recém-instalado: na primeira execução, dois agentes em paralelo disputam a criação do banco
+  local do opencode e um deles pode falhar (`Failed query: CREATE TABLE`). Rode `opencode models` uma
+  vez antes de usar com o zAgent.
+
+O que ajuda de verdade: worktree por agente (padrão), ler o diff antes de juntar, `Perguntar` em
+projetos sensíveis e `--permission safe` (sem shell) quando o agente só precisa ler e editar.
+
+## Ignorar `.zagent/` nas ferramentas do projeto
+
+Os worktrees ficam em `.zagent/worktrees/` dentro do projeto. Sem ignorar a pasta, o test runner e o
+linter do projeto principal acham os arquivos dos agentes em dobro. O zAgent já põe `.zagent/` no
+`.git/info/exclude`, mas as ferramentas abaixo não leem esse arquivo:
+
+```js
+// jest.config.js
+module.exports = { testPathIgnorePatterns: ['/node_modules/', '<rootDir>/.zagent/'], modulePathIgnorePatterns: ['<rootDir>/.zagent/'] };
+```
+
+```ts
+// vitest.config.ts
+import { configDefaults, defineConfig } from 'vitest/config';
+export default defineConfig({ test: { exclude: [...configDefaults.exclude, '.zagent/**'] } });
+```
+
+```js
+// eslint.config.js (flat config)
+export default [{ ignores: ['.zagent/**'] } /* , ...o resto */];
+// .eslintignore (config antiga): uma linha com  .zagent/
+```
+
+## Fica para a v0.3
+
+- Modo **Container** (agentes isolados num container, com rede e login controlados).
+- Agentes **Codex CLI**, **Gemini CLI**, **Cursor CLI** e um agente **personalizado**.
+
+O **app desktop** (Electron, `npm start`) está congelado na v0.1: continua funcionando, mas não ganha as
+novidades da v0.2.
 
 ## Testes
 
 ```bash
-npm run build
-xvfb-run node test/e2e.mjs    # usa um claude falso (scripts/fake-claude.mjs), não gasta tokens
-xvfb-run node test/real.mjs   # usa o Claude Code de verdade (gasta tokens)
-node test/cli-e2e.mjs         # CLI com claude falso (precisa de tmux)
-./test/cli-real.sh            # CLI com o Claude de verdade (gasta tokens)
-node test/opencode-e2e.mjs    # agentes no OpenCode com provedor falso; confere o isolamento
-node test/coord-e2e.mjs       # etapas, quadro, integração com conflito e revisor (claude falso)
+npm run typecheck
+npm test              # unitários (esbuild + node --test), sem rede e sem tokens
+npm run test:e2e      # e2e com um claude falso, sem tokens; mostra passou, PULADO ou FALHOU
 ```
 
-No macOS e no Windows, rode sem o `xvfb-run`.
-
-## Ainda não tem
-
-- Instalador (.exe/.dmg) e pacote no npm. Por enquanto é pelo código-fonte.
-- Persistência dos cards depois de fechar o app (os worktrees e as branches ficam salvos no git).
-- Botão de merge na interface. O merge é feito pelo Claude principal, com a sua confirmação, ou por você.
-- Vários projetos ou abas ao mesmo tempo.
+Um e2e que não acha a ferramenta (tmux, opencode, Electron, tela) sai com código 77 e aparece como
+PULADO. Com o Claude Code de verdade (gasta tokens): `./test/cli-real.sh` e `xvfb-run node test/real.mjs`.
 
 ## Estrutura
 
 ```
-src/main/main.ts          janela, PTY do Claude principal, IPC
-src/main/orchestrator.ts  cria worktrees, roda os agentes, lê o stream-json
-src/main/mcpServer.ts     servidor MCP local (127.0.0.1 + token aleatório)
-src/main/claudeBin.ts     acha o executável do claude no Windows/macOS/Linux
-src/renderer/             interface (xterm.js + cards)
-src/cli/index.ts          CLI: comandos, sessão tmux, ligação monitor ↔ claude
-src/cli/monitor.ts        monitor de agentes no terminal (TUI)
-src/cli/intro.ts          abertura com o portal animado e escolha do agente principal
-src/shared/mainClaude.ts  instruções e config do Claude principal (desktop e CLI)
+src/core/hub/                 hub: projetos, API da TUI (HubApi), socket de controle
+src/core/orchestrator/        worktrees, agentes, etapas, quadro, integração
+src/core/guard/               guarda de comandos: classificador, políticas, revisor, fila
+src/core/settings/            configurações v2 (esquema, migração do v1, gravação)
+src/core/store/               histórico em .zagent/state
+src/core/backends/            adaptadores do Claude Code e do OpenCode
+src/core/mcp/                 servidor MCP local (127.0.0.1 + token)
+src/cli/index.ts              comandos da CLI e a sessão do tmux
+src/cli/intro.ts, intro/      portal
+src/cli/monitor/              monitor e telas (aprovações, diff, juntar, apagar, limpeza, projetos)
+src/cli/settings/screen.ts    tela de configurações
+src/cli/tui/                  temas, cores, base de tela e peças comuns
+src/desktop/                  app desktop (congelado)
+docs/design-tui.md            design da TUI
 ```

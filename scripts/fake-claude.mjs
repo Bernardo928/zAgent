@@ -2,7 +2,8 @@
 // "Claude" falso para testes: imita a saída stream-json do `claude -p` sem gastar tokens.
 // Palavras na tarefa mudam o comportamento: "falha" -> erro, "lento" -> demora mais.
 const args = process.argv.slice(2);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// FAKE_CLAUDE_FAST=1: sem pausas (testes unitários).
+const sleep = (ms) => new Promise((r) => setTimeout(r, process.env.FAKE_CLAUDE_FAST ? 0 : ms));
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 let prompt = '';
 process.stdin.setEncoding('utf8');
@@ -28,6 +29,14 @@ async function boardCall(tool, args) {
 }
 
 process.stdin.on('end', async () => {
+  // Modo revisor (`--json-schema`): uma linha `--output-format json` com structured_output.
+  // Veredito por FAKE_REVIEW_VERDICT (APROVA, RECUSA ou DUVIDA); padrão RECUSA.
+  if (args.includes('--json-schema')) {
+    const veredito = process.env.FAKE_REVIEW_VERDICT || 'RECUSA';
+    const structured_output = { veredito, motivo: `revisor falso: ${veredito}` };
+    out({ type: 'result', subtype: 'success', is_error: false, result: '', structured_output, total_cost_usd: 0, num_turns: 1 });
+    return;
+  }
   const task = prompt.split('Sua tarefa:').pop();
   const { writeFileSync } = await import('node:fs');
   const notes = [];
@@ -36,9 +45,10 @@ process.stdin.on('end', async () => {
   if (/\bREAD\b/.test(task)) notes.push('quadro: ' + (await boardCall('board_read', {})));
   const ctx = [...prompt.matchAll(/Etapa anterior: (\S+)/g)].map((m) => m[1]);
   if (ctx.length) notes.push('CONTEXTO recebido de: ' + ctx.join(', '));
-  const sid = 'fake-' + Math.random().toString(16).slice(2, 10);
+  // Formato de UUID, como o claude real: o backend só aceita isso no --resume.
+  const sid = crypto.randomUUID();
   const slow = /lento/i.test(prompt) ? 3 : 1;
-  out({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-sonnet-5-5', cwd: process.cwd() });
+  out({ type: 'system', subtype: 'init', session_id: sid, model: 'modelo-falso', cwd: process.cwd() });
   const steps = [
     ['text', 'Vou ler a estrutura do projeto primeiro.'],
     ['Glob', { pattern: 'src/**/*.ts' }],

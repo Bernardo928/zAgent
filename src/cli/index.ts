@@ -1,84 +1,99 @@
-// zagent (CLI): Claude Code à esquerda, monitor de agentes à direita, no terminal (via tmux).
+// zagent (CLI): um hub por sessão do tmux com vários projetos em abas; agente principal, shell e monitor por projeto.
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { randomBytes } from 'node:crypto';
+import { appendFileSync, existsSync, openSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { binAvailable, claudeBin, opencodeBin } from '../main/claudeBin';
-import { startMcpServer } from '../main/mcpServer';
-import { Orchestrator } from '../main/orchestrator';
-import { MAIN_ALLOWED_TOOLS, MAIN_PROMPT, mcpConfigJson } from '../shared/mainClaude';
-import type { Settings, WorkerAgent, WorkerPermission } from '../shared/types';
+import { backend } from '../core/backends/registry';
+import type { GuardHook } from '../core/backends/types';
+import { startControl } from '../core/hub/control';
+import { createHubGuard } from '../core/hub/guard';
+import { Hub, type HubOverrides } from '../core/hub/hub';
+import { guardHookFor } from '../core/guard/hookConfig';
+import { RemoteHubApi } from '../core/hub/remoteApi';
+import { repoRoot } from '../core/orchestrator/git';
+import { MAIN_PROMPT, mcpConfigJson } from '../core/orchestrator/prompts';
+import { cleanApply, cleanPlan } from '../core/orchestrator/review';
+import { loadSettings, saveSettings, zagentHome } from '../core/settings/store';
+import { liveAgentBranches } from '../core/store/projectStore';
+import type { WorkerAgent, WorkerPermission } from '../core/types';
+import { secureDir, writeSecret } from '../core/util/secret';
 import { runIntro, runOutro, type MainAgent } from './intro';
-import { Monitor } from './monitor';
+import { runMonitor, runSettings, type RunOptions } from './monitor/index';
+import type { HubApi } from '../core/hub/api';
+import { q, tmux, tmuxVersion, TmuxUi } from './tmux';
+import { detectColorLevel } from './tui/color';
 
-const HOME = process.env.ZAGENT_HOME || join(homedir(), '.zagent');
+const HOME = zagentHome();
 const RUN = join(HOME, 'run');
 
 const HELP = `zagent: Claude Code ou OpenCode com um painel para cada agente paralelo, direto no terminal.
 
 Uso:
-  zagent [opções] [-- args extras]   abertura + escolha do agente, depois agente à esquerda e monitor à direita (tmux)
-  zagent monitor [opções]            só o monitor (use quando não tiver tmux)
-  zagent claude [-- args extras]     abre o Claude Code ligado ao monitor que já está rodando
-  zagent opencode [-- args extras]   abre o OpenCode ligado ao monitor que já está rodando
+  zagent [opções] [-- args extras]   abertura + escolha do agente; abre o projeto numa aba do tmux
+  zagent open <pasta>                abre outro projeto numa aba nova (no zAgent que já está rodando)
+  zagent monitor [opções]            hub e monitor neste terminal (use quando não tiver tmux)
+  zagent claude [-- args extras]     abre o Claude Code ligado ao zAgent que já está rodando
+  zagent opencode [-- args extras]   abre o OpenCode ligado ao zAgent que já está rodando
+  zagent clean [--yes|--force]       lista worktrees e branches zagent/* do projeto; --yes apaga as juntadas,
+                                     --force também as não juntadas (nunca as de agente rodando)
   zagent help
 
-Opções:
+Opções (têm prioridade sobre as configurações):
   --cwd <pasta>         pasta do projeto (padrão: a atual)
   --model <modelo>      modelo dos agentes paralelos (ex.: sonnet, haiku, opus)
-  --permission <modo>   safe | standard | full  (padrão: standard)
-  --max <n>             máximo de agentes ao mesmo tempo (padrão: 4)
+  --permission <modo>   safe (sem shell) | standard (guarda, política revisão) | full (guarda, política auto:
+                        o perigoso passa sozinho, o catastrófico sempre vai para a sua aprovação)
+  --max <n>             máximo de agentes ao mesmo tempo, somando todos os projetos (1 a 12)
   --no-isolate          não cria git worktree por agente (não recomendado)
   --agent <nome>        claude | opencode: pula a tela de escolha
+  --workers <nome>      claude | opencode: CLI dos agentes paralelos
   --no-intro            pula a animação de abertura
   --no-terminal         não abre o painel de terminal para você
-  --layout <tipo>       wide (tudo numa tela) | narrow (abas, para celular). Padrão: pela largura da tela
+  --layout <tipo>       wide (uma janela por projeto) | narrow (abas, para celular). Padrão: pela largura da tela
 
-  --workers <nome>      claude | opencode: CLI dos agentes paralelos (padrão: a mesma do agente principal)
+/exit no agente principal fecha só a aba daquele projeto; os agentes dele ficam "interrompidos" (r retoma).
+Fechar a última aba encerra o zAgent.
 
-Digitar /exit no agente principal fecha o zAgent inteiro (e para os agentes que estiverem rodando).
+No monitor: ↑↓ escolhe · enter abre · s para · r retoma · m mensagem · n novo · x arquiva · [ ] projeto · q fecha
+Configuração em ${join(HOME, 'settings.json')}.`;
 
-No monitor: ↑↓ escolhe · enter abre · s para · m manda mensagem · n novo agente · x fecha · q sai
-Configuração padrão em ${join(HOME, 'settings.json')}.`;
+type Cmd = 'run' | 'monitor' | 'claude' | 'opencode' | 'help' | 'clean' | 'open' | 'hub' | 'main';
 
 interface Parsed {
-  cmd: 'run' | 'monitor' | 'claude' | 'opencode' | 'help';
-  settings: Settings;
+  cmd: Cmd;
+  cwd: string;
+  /** Flags que mudam as configurações (vão também para o processo do hub). */
+  overrides: HubOverrides;
+  flagArgs: string[];
   agent?: MainAgent;
-  savedAgent?: MainAgent;
   noIntro?: boolean;
-  workers?: WorkerAgent;
-  /** Mostra o painel de terminal do usuário (padrão: sim). */
-  terminal: boolean;
+  terminal?: boolean;
   layout?: 'wide' | 'narrow';
   readyFile?: string;
   hint?: boolean;
+  yes?: boolean;
+  force?: boolean;
+  project?: string;
+  session?: string;
+  openPath?: string;
+  /** Arquivo de uso único com o token do socket de controle (lido e apagado na hora). */
+  tokenFile?: string;
   extra: string[];
 }
 
+function die(msg: string): never {
+  process.stderr.write(msg + '\n');
+  process.exit(1);
+}
+
+const isAgent = (v: string): v is MainAgent => v === 'claude' || v === 'opencode';
+
 function parse(argv: string[]): Parsed {
-  let cmd: Parsed['cmd'] = 'run';
   const dd = argv.indexOf('--');
   const extra = dd >= 0 ? argv.slice(dd + 1) : [];
   const args = dd >= 0 ? argv.slice(0, dd) : argv;
-
-  let saved: Partial<Settings> = {};
-  try {
-    saved = JSON.parse(readFileSync(join(HOME, 'settings.json'), 'utf8'));
-  } catch { /* sem arquivo: usa o padrão */ }
-  const settings: Settings = {
-    workspace: process.cwd(),
-    workerPermission: 'standard',
-    workerModel: '',
-    maxConcurrent: 4,
-    isolate: true,
-    ...saved,
-  };
-  settings.workspace = process.cwd();
-  const savedAgent = (saved as { mainAgent?: MainAgent }).mainAgent;
-  delete (settings as Partial<Settings> & { mainAgent?: unknown }).mainAgent;
-  const out: Parsed = { cmd, settings, extra, savedAgent, terminal: true };
-
+  const out: Parsed = { cmd: 'run', cwd: process.cwd(), overrides: {}, flagArgs: [], extra };
+  const o = out.overrides;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     const val = () => {
@@ -86,39 +101,64 @@ function parse(argv: string[]): Parsed {
       if (v === undefined) die(`Falta o valor de ${a}.`);
       return v;
     };
+    const keep = (...v: string[]) => out.flagArgs.push(a, ...v);
     switch (a) {
       case 'monitor':
       case 'claude':
       case 'opencode':
       case 'help':
+      case 'clean':
+      case 'hub':
+      case 'main':
         out.cmd = a;
+        break;
+      case 'open':
+        out.cmd = 'open';
+        if (args[i + 1] && !args[i + 1].startsWith('-')) out.openPath = resolve(args[++i]);
         break;
       case '-h':
       case '--help':
         out.cmd = 'help';
         break;
       case '--cwd':
-        settings.workspace = resolve(val());
+        out.cwd = resolve(val());
         break;
-      case '--model':
-        settings.workerModel = val();
+      case '--model': {
+        const v = val();
+        if (!/^[A-Za-z0-9._:/@\[\]-]{1,120}$/.test(v)) die('--model inválido.');
+        o.model = v;
+        keep(v);
         break;
+      }
       case '--permission': {
         const p = val();
         if (!['safe', 'standard', 'full'].includes(p)) die('--permission deve ser safe, standard ou full.');
-        settings.workerPermission = p as WorkerPermission;
+        o.permission = p as WorkerPermission;
+        keep(p);
         break;
       }
-      case '--max':
-        settings.maxConcurrent = Math.max(1, Math.min(12, Number(val()) || 4));
+      case '--max': {
+        const v = val();
+        o.maxConcurrent = Math.max(1, Math.min(12, Number(v) || 4));
+        keep(String(o.maxConcurrent));
         break;
+      }
       case '--no-isolate':
-        settings.isolate = false;
+        o.isolate = false;
+        keep();
         break;
       case '--agent': {
         const v = val();
-        if (v !== 'claude' && v !== 'opencode') die('--agent deve ser claude ou opencode.');
+        if (!isAgent(v)) die('--agent deve ser claude ou opencode.');
         out.agent = v;
+        o.mainAgent = v;
+        break;
+      }
+      case '--workers': {
+        const v = val();
+        if (!isAgent(v)) die('--workers deve ser claude ou opencode.');
+        o.workers = v as WorkerAgent;
+        keep(v);
         break;
       }
       case '--no-intro':
@@ -133,48 +173,47 @@ function parse(argv: string[]): Parsed {
         out.layout = v;
         break;
       }
-      case '--workers': {
-        const v = val();
-        if (v !== 'claude' && v !== 'opencode') die('--workers deve ser claude ou opencode.');
-        out.workers = v;
-        break;
-      }
       case '--ready-file':
         out.readyFile = val();
         break;
       case '--hint':
         out.hint = true;
         break;
+      case '--yes':
+        out.yes = true;
+        break;
+      case '--force':
+        out.force = true;
+        break;
+      case '--project':
+        out.project = val();
+        break;
+      case '--session':
+        out.session = val();
+        break;
+      case '--token-file':
+        out.tokenFile = val();
+        break;
+      case '--open':
+        out.openPath = resolve(val());
+        break;
       default:
         die(`Opção desconhecida: ${a}\n\n${HELP}`);
     }
   }
-  if (!existsSync(settings.workspace)) die(`Pasta não existe: ${settings.workspace}`);
-  // Agentes paralelos: --workers, senão a mesma CLI do agente principal (a última escolhida).
-  settings.workerAgent = out.workers ?? out.agent ?? savedAgent ?? 'claude';
+  if (!existsSync(out.cwd)) die(`Pasta não existe: ${out.cwd}`);
   return out;
 }
 
-function die(msg: string): never {
-  process.stderr.write(msg + '\n');
-  process.exit(1);
-}
+const AGENT_LABEL: Record<MainAgent, string> = { claude: 'Claude Code', opencode: 'OpenCode' };
+const self = () => [process.execPath, process.argv[1]];
 
-const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
-
-function settingsFlags(s: Settings): string[] {
-  const f = ['--cwd', s.workspace, '--permission', s.workerPermission, '--max', String(s.maxConcurrent)];
-  if (s.workerModel) f.push('--model', s.workerModel);
-  if (!s.isolate) f.push('--no-isolate');
-  f.push('--workers', s.workerAgent ?? 'claude');
-  return f;
-}
-
-interface SessionInfo {
+// ------------------------------------------------------------------ hubs rodando
+interface HubInfo {
+  hubId: string;
   pid: number;
-  workspace: string;
-  mcpConfig: string;
-  promptFile: string;
+  sock: string;
+  session?: string;
   startedAt: number;
 }
 
@@ -187,251 +226,397 @@ function alive(pid: number): boolean {
   }
 }
 
-/** Acha um executável (PATH, pastas comuns de instalação e, por último, o shell de login). */
-function which(name: string): string | null {
-  return binAvailable(name) ? (name === 'opencode' ? opencodeBin() : name === 'claude' ? claudeBin() : name) : null;
-}
-
-const AGENT_LABEL: Record<MainAgent, string> = { claude: 'Claude Code', opencode: 'OpenCode' };
-
-/**
- * Config extra do OpenCode: liga o servidor MCP do zAgent e as instruções do agente principal.
- * Vai num arquivo próprio (OPENCODE_CONFIG), somado à config normal do usuário, sem alterá-la.
- */
-function opencodeConfig(s: SessionInfo): string {
-  const mcp = JSON.parse(readFileSync(s.mcpConfig, 'utf8')).mcpServers.zagent;
-  const file = join(RUN, `opencode-${s.pid}.json`);
-  writeFileSync(
-    file,
-    JSON.stringify({
-      $schema: 'https://opencode.ai/config.json',
-      mcp: { zagent: { type: 'remote', url: mcp.url, headers: mcp.headers, enabled: true } },
-      instructions: [s.promptFile],
-    }),
-    { mode: 0o600 },
-  );
-  chmodSync(file, 0o600);
-  return file;
-}
-
-/** Comando, argumentos e variáveis para abrir o agente principal escolhido. */
-function mainCommand(agent: MainAgent, s: SessionInfo, extra: string[]) {
-  if (agent === 'opencode') {
-    const bin = which('opencode') ?? 'opencode';
-    // Na 2.x, sem --standalone o OpenCode usa um servidor compartilhado e ignora a config extra.
-    const v2 = /^\D*(\d+)/.exec(spawnSync(bin, ['--version'], { encoding: 'utf8' }).stdout ?? '')?.[1];
-    const args = Number(v2) >= 2 ? ['--standalone', ...extra] : extra;
-    return { bin, args, env: { OPENCODE_CONFIG: opencodeConfig(s) } };
-  }
-  return { bin: claudeBin(), args: claudeArgs(s, extra), env: {} as Record<string, string> };
-}
-
-function claudeArgs(s: SessionInfo, extra: string[]): string[] {
-  return [
-    '--mcp-config', s.mcpConfig,
-    '--append-system-prompt-file', s.promptFile,
-    '--allowedTools', MAIN_ALLOWED_TOOLS,
-    ...extra,
-  ];
-}
-
-// ------------------------------------------------------------------ zagent monitor
-async function runMonitor(p: Parsed): Promise<void> {
-  if (!process.stdout.isTTY) die('O monitor precisa de um terminal interativo.');
-  mkdirSync(RUN, { recursive: true, mode: 0o700 });
-  let monitor: Monitor | null = null;
-  const orch = new Orchestrator(() => p.settings, (ev) => monitor?.onEvent(ev), RUN);
-  const mcp = await startMcpServer(orch);
-
-  const mcpConfig = join(RUN, `mcp-${process.pid}.json`);
-  writeFileSync(mcpConfig, mcpConfigJson(mcp.url, mcp.token), { mode: 0o600 });
-  chmodSync(mcpConfig, 0o600);
-  const promptFile = join(RUN, 'main-prompt.txt');
-  writeFileSync(promptFile, MAIN_PROMPT);
-  const info: SessionInfo = { pid: process.pid, workspace: p.settings.workspace, mcpConfig, promptFile, startedAt: Date.now() };
-  const sessionFile = join(RUN, `session-${process.pid}.json`);
-  writeFileSync(sessionFile, JSON.stringify(info), { mode: 0o600 });
-  if (p.readyFile) writeFileSync(p.readyFile, JSON.stringify(info), { mode: 0o600 });
-
-  let exiting = false;
-  const shutdown = (code = 0) => {
-    if (exiting) return;
-    exiting = true;
-    orch.stopAll();
-    monitor?.close();
-    mcp.close();
-    for (const f of [mcpConfig, sessionFile, join(RUN, `opencode-${process.pid}.json`)]) rmSync(f, { force: true });
-    if (process.env.ZAGENT_TMUX_SESSION) {
-      spawnSync('tmux', ['kill-session', '-t', process.env.ZAGENT_TMUX_SESSION], { stdio: 'ignore' });
-    }
-    // Dá tempo para os agentes receberem o sinal de parada.
-    setTimeout(() => process.exit(code), 300);
-  };
-  process.on('SIGHUP', () => shutdown(0));
-  process.on('SIGTERM', () => shutdown(0));
-
-  monitor = new Monitor(orch, p.settings.workspace, () => shutdown(0), p.hint ? `zagent ${p.agent ?? 'claude'}` : undefined);
-  monitor.start();
-}
-
-// ------------------------------------------------------------------ zagent claude
-function findSession(workspace: string): SessionInfo | null {
+/** O hub desta sessão do tmux (ZAGENT_HUB_SOCK) ou o mais recente vivo. */
+function findHub(): HubInfo | null {
+  const env = process.env.ZAGENT_HUB_SOCK;
   if (!existsSync(RUN)) return null;
-  const sessions = readdirSync(RUN)
-    .filter((f) => /^session-\d+\.json$/.test(f))
+  const hubs = readdirSync(RUN)
+    .filter((f) => /^hub-[0-9a-f]+\.json$/.test(f))
     .map((f) => {
       try {
-        return JSON.parse(readFileSync(join(RUN, f), 'utf8')) as SessionInfo;
+        return JSON.parse(readFileSync(join(RUN, f), 'utf8')) as HubInfo;
       } catch {
         return null;
       }
     })
-    .filter((s): s is SessionInfo => !!s && alive(s.pid))
+    .filter((h): h is HubInfo => !!h && alive(h.pid) && existsSync(h.sock))
     .sort((a, b) => b.startedAt - a.startedAt);
-  return sessions.find((s) => s.workspace === workspace) ?? sessions[0] ?? null;
+  return hubs.find((h) => h.sock === env) ?? hubs[0] ?? null;
 }
 
-function runMain(p: Parsed, agent: MainAgent): void {
-  const s = findSession(p.settings.workspace);
-  if (!s) die('Nenhum monitor rodando. Abra outro terminal e rode `zagent monitor` primeiro (ou só `zagent`, com tmux).');
-  if (s.workspace !== p.settings.workspace) {
-    process.stderr.write(`Aviso: o monitor está na pasta ${s.workspace}. Os agentes vão trabalhar lá.\n`);
-  }
-  const cmd = mainCommand(agent, s, p.extra);
-  const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(cmd.bin);
-  const child = spawn(cmd.bin, cmd.args, { stdio: 'inherit', cwd: s.workspace, shell, env: { ...process.env, ...cmd.env, PWD: s.workspace } });
-  // /exit no agente principal fecha o zAgent: avisa o monitor para parar os agentes e sair.
-  child.on('exit', async (code) => {
-    try {
-      process.kill(s.pid, 'SIGTERM');
-    } catch { /* monitor já tinha saído */ }
-    if (!p.noIntro) await runOutro();
-    process.exit(code ?? 0);
-  });
-}
+/** Token de escopo restrito do hub (arquivo 0600 em run/; o hub-*.json não leva token). */
+const mainTokenFile = (hubId: string) => join(RUN, `hub-${hubId}.main.token`);
 
-// ------------------------------------------------------------------ zagent (tmux)
-function saveAgentChoice(agent: MainAgent): void {
-  const file = join(HOME, 'settings.json');
-  let cur: Record<string, unknown> = {};
+async function connectHub(): Promise<RemoteHubApi | null> {
+  const h = findHub();
+  if (!h) return null;
+  let token = '';
   try {
-    cur = JSON.parse(readFileSync(file, 'utf8'));
-  } catch { /* primeiro uso */ }
-  mkdirSync(HOME, { recursive: true });
-  writeFileSync(file, JSON.stringify({ ...cur, mainAgent: agent }, null, 2));
+    token = readFileSync(mainTokenFile(h.hubId), 'utf8').trim();
+  } catch {
+    return null;
+  }
+  return RemoteHubApi.connect(h.sock, token).catch(() => null);
 }
 
-/** Decide o agente principal: --agent, a tela de abertura ou a última escolha. */
+/**
+ * Token num arquivo de uso único (0600): o painel recebe só o caminho e apaga o arquivo ao ler.
+ * Assim o token nunca vai para o ambiente nem fica parado no disco.
+ */
+function oneTimeToken(token: string): string {
+  const path = join(RUN, `tok-${randomBytes(12).toString('hex')}`);
+  writeSecret(path, token);
+  return path;
+}
+
+/** Lê e apaga o arquivo de token de uso único. */
+function takeToken(path: string | undefined): string {
+  if (!path) die('uso interno: falta --token-file');
+  try {
+    return readFileSync(path, 'utf8').trim();
+  } catch {
+    return die('Token do zAgent já usado ou inexistente.');
+  } finally {
+    rmSync(path, { force: true });
+  }
+}
+
+/** Variáveis que os painéis do tmux precisam herdar (o servidor do tmux pode ter outro ambiente). */
+function paneEnv(sock: string, session: string): Record<string, string> {
+  const env: Record<string, string> = { ZAGENT_HUB_SOCK: sock, ZAGENT_TMUX_SESSION: session };
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && ((/^ZAGENT_/.test(k) && k !== 'ZAGENT_E2E_TOKEN') || /^FAKE_CLAUDE_/.test(k) || k === 'COLORTERM')) env[k] ??= v;
+  }
+  return env;
+}
+
+/** Hub no próprio processo: socket de controle, arquivo de descoberta e encerramento. */
+async function hostHub(p: Parsed, hooks: { ui?: TmuxUi; onEmpty: () => void }) {
+  secureDir(RUN);
+  const log = (msg: string) => {
+    try {
+      appendFileSync(join(HOME, 'hub.log'), `${new Date().toISOString()} ${msg}\n`, { mode: 0o600 });
+    } catch { /* sem log */ }
+  };
+  let hub: Hub;
+  const guard = createHubGuard(() => hub, loadSettings(HOME).settings);
+  hub = new Hub({
+    ...guard.options,
+    home: HOME,
+    overrides: p.overrides,
+    log,
+    onProjectOpened: hooks.ui && ((v) => hooks.ui!.addProject(v)),
+    onProjectClosed: hooks.ui && ((id) => hooks.ui!.removeProject(id)),
+    onEmpty: hooks.onEmpty,
+  });
+  await hub.start();
+  const ctl = process.platform === 'win32' ? null : await startControl(hub, RUN);
+  const infoFile = join(RUN, `hub-${hub.hubId}.json`);
+  const info: HubInfo = { hubId: hub.hubId, pid: process.pid, sock: ctl?.path ?? '', session: hooks.ui?.session, startedAt: Date.now() };
+  if (ctl) {
+    writeSecret(infoFile, JSON.stringify(info));
+    writeSecret(mainTokenFile(hub.hubId), ctl.mainToken);
+  }
+  let closing = false;
+  const close = async (): Promise<void> => {
+    if (closing) return;
+    closing = true;
+    await hub.close().catch((e) => log(String(e?.stack ?? e)));
+    ctl?.close();
+    rmSync(infoFile, { force: true });
+    rmSync(mainTokenFile(hub.hubId), { force: true });
+  };
+  return { hub, ctl, info, close, log };
+}
+
+// ------------------------------------------------------------------ zagent hub (processo em segundo plano)
+async function runHub(p: Parsed): Promise<void> {
+  if (!p.session || !p.openPath) die('uso interno: zagent hub --session <nome> --open <pasta>');
+  const settings = loadSettings(HOME).settings;
+  const agent: MainAgent = p.agent ?? settings.agents.defaultMain;
+  let sock = '';
+  const ui = new TmuxUi({
+    session: p.session,
+    narrow: p.layout === 'narrow',
+    terminal: p.terminal ?? settings.ui.terminalPane,
+    agentLabel: AGENT_LABEL[agent],
+    mainCmd: (v) => [...self(), 'main', '--project', v.id, '--agent', agent, '--token-file', oneTimeToken(host!.ctl!.mainToken), '--', ...p.extra].map(q).join(' '),
+    monitorCmd: (v) => [...self(), 'monitor', '--project', v.id, '--token-file', oneTimeToken(host!.ctl!.token)].map(q).join(' '),
+    env: () => paneEnv(sock, p.session!),
+    cols: Number(process.env.ZAGENT_COLS) || 200,
+    rows: Number(process.env.ZAGENT_ROWS) || 50,
+    theme: settings.ui.theme,
+    level: detectColorLevel(),
+  });
+  let host: Awaited<ReturnType<typeof hostHub>> | undefined;
+  const shutdown = async () => {
+    await host?.close();
+    ui.kill();
+    setTimeout(() => process.exit(0), 200);
+  };
+  host = await hostHub(p, { ui, onEmpty: () => void shutdown() });
+  sock = host.info.sock;
+  const h = host;
+  let timer: NodeJS.Timeout | undefined;
+  const refresh = () => {
+    if (timer) return;
+    timer = setTimeout(async () => {
+      timer = undefined;
+      ui.refresh(await h.hub.projects(), await h.hub.approvals());
+    }, 200);
+  };
+  h.hub.subscribe((ev) => {
+    if (ev.t === 'settings') ui.setTheme(ev.settings.ui.theme);
+    if (ev.t === 'projects' || ev.t === 'approvals' || ev.t === 'agent' || ev.t === 'settings') refresh();
+  });
+  process.on('SIGHUP', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+  try {
+    await h.hub.openProject(p.openPath);
+  } catch (e) {
+    h.log(String((e as Error)?.stack ?? e));
+    await h.close();
+    ui.kill();
+    process.exit(1);
+  }
+  refresh();
+  // O token de escopo total só sai do processo do hub para os testes ponta a ponta (variável só do hub).
+  const e2e = process.env.ZAGENT_E2E_TOKEN === '1' ? { token: h.ctl!.token } : {};
+  if (p.readyFile) writeSecret(p.readyFile, JSON.stringify({ ...h.info, ...e2e }));
+  // A sessão do tmux sumiu (kill-session, servidor fechado): o hub fecha também.
+  setInterval(() => {
+    if (!ui.alive()) void shutdown();
+  }, 2000);
+}
+
+// ------------------------------------------------------------------ zagent main / claude / opencode
+/** Roda o agente principal de um projeto; ao sair, avisa o hub (que fecha a aba do projeto). */
+async function runMainAgent(api: RemoteHubApi, projectId: string, agent: MainAgent, extra: string[], guardHook?: GuardHook): Promise<number> {
+  const ep = await api.mainEndpoint(projectId);
+  secureDir(RUN);
+  const launch = backend(agent).mainCommand!({
+    cwd: ep.cwd,
+    mcp: { url: ep.url, headers: ep.headers },
+    systemPrompt: MAIN_PROMPT,
+    extra,
+    runDir: RUN,
+    tag: `${projectId}-${process.pid}`,
+    guardHook,
+  });
+  for (const f of launch.files) writeSecret(f.path, f.content, f.mode);
+  const shell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(launch.bin);
+  const child = spawn(launch.bin, launch.args, { stdio: 'inherit', cwd: ep.cwd, shell, env: { ...process.env, ...launch.env, PWD: ep.cwd } });
+  // Aba fechada (q no monitor, kill-window): apaga os arquivos com token e sai junto.
+  const bye = () => {
+    for (const f of launch.files) rmSync(f.path, { force: true });
+    child.kill('SIGTERM');
+    process.exit(0);
+  };
+  process.on('SIGHUP', bye);
+  process.on('SIGTERM', bye);
+  const code = await new Promise<number>((res) => {
+    child.on('exit', (c) => res(c ?? 0));
+    child.on('error', (e) => {
+      process.stderr.write(`Não consegui abrir o ${AGENT_LABEL[agent]}: ${e.message}\n`);
+      res(1);
+    });
+  });
+  for (const f of launch.files) rmSync(f.path, { force: true });
+  // /exit: fecha só este projeto (os agentes dele ficam interrompidos).
+  await Promise.race([api.mainExited(projectId).catch(() => {}), new Promise((r) => setTimeout(r, 8000))]);
+  api.close();
+  return code;
+}
+
+/** Hook da guarda do agente principal (pasta = o projeto, sem isolamento). */
+async function mainGuard(api: RemoteHubApi, projectId: string): Promise<GuardHook> {
+  const { policy, approvalTimeoutSec } = await api.hubInfo();
+  const ep = await api.mainEndpoint(projectId);
+  return guardHookFor('main', { policy, agentRoot: ep.cwd, isolated: false, approvalTimeoutSec });
+}
+
+async function runMain(p: Parsed): Promise<void> {
+  const sock = process.env.ZAGENT_HUB_SOCK;
+  if (!sock || !p.project) die('uso interno: zagent main --project <id> (dentro do tmux do zAgent)');
+  const api = await RemoteHubApi.connect(sock, takeToken(p.tokenFile));
+  process.exit(await runMainAgent(api, p.project, p.agent ?? 'claude', p.extra, await mainGuard(api, p.project)));
+}
+
+async function runAttach(p: Parsed, agent: MainAgent): Promise<void> {
+  const api = await connectHub();
+  if (!api) die('Nenhum zAgent rodando. Abra outro terminal e rode `zagent monitor` primeiro (ou só `zagent`, com tmux).');
+  const v = await api.openProject(p.cwd);
+  const code = await runMainAgent(api, v.id, agent, p.extra, await mainGuard(api, v.id));
+  if (!p.noIntro && process.stdout.isTTY) await runOutro({ theme: loadSettings(HOME).settings.ui.theme });
+  process.exit(code);
+}
+
+// ------------------------------------------------------------------ zagent monitor
+/** Opções do monitor e das configurações (TUI nova, src/cli/monitor). */
+function tuiOptions(api: HubApi, p: Parsed, layout: 'wide' | 'narrow'): RunOptions {
+  const level = detectColorLevel();
+  const names = ['sem cor', '16', '256', 'truecolor'];
+  return {
+    layout,
+    onSwitchProject: (id) => selectProjectWindow(id),
+    sessionFlags: {
+      maxConcurrent: p.overrides.maxConcurrent !== undefined ? String(p.overrides.maxConcurrent) : undefined,
+      policy: p.overrides.permission,
+    },
+    settingsPath: join(HOME, 'settings.json'),
+    colorInfo: `${names[level]} (TERM=${process.env.TERM ?? '?'})`,
+  };
+}
+
+async function runMonitorCmd(p: Parsed): Promise<void> {
+  if (!process.stdout.isTTY) die('O monitor precisa de um terminal interativo.');
+  const sock = process.env.ZAGENT_HUB_SOCK;
+  if (sock && p.project) {
+    // Monitor de uma aba: cliente do hub da sessão.
+    const token = takeToken(p.tokenFile);
+    const api = await RemoteHubApi.connect(sock, token).catch(() => die('O hub do zAgent não está rodando.'));
+    const layout = process.env.ZAGENT_LAYOUT === 'narrow' ? 'narrow' : 'wide';
+    const leave = () => {
+      api.close();
+      process.exit(0);
+    };
+    process.on('SIGHUP', leave);
+    process.on('SIGTERM', leave);
+    let projectId: string | undefined = p.project;
+    for (;;) {
+      let focus = projectId!;
+      await runMonitor(api, { ...tuiOptions(api, p, layout), projectId, onQuit: (id) => (focus = id || focus) });
+      // q: fecha o projeto em foco (os agentes dele ficam interrompidos). Na aba Agentes, sobrou projeto? Mostra outro.
+      await api.closeProject(focus).catch(() => {});
+      const rest = await api.projects().catch(() => []);
+      if (!rest.length || layout !== 'narrow') return leave();
+      projectId = rest[0].id;
+    }
+  }
+
+  // Sem tmux (ou Windows): hub e monitor no mesmo processo.
+  let exiting = false;
+  let host: Awaited<ReturnType<typeof hostHub>> | undefined;
+  const extraFiles: string[] = [];
+  const shutdown = () => {
+    if (exiting) return;
+    exiting = true;
+    void (host?.close() ?? Promise.resolve()).finally(() => {
+      for (const f of extraFiles) rmSync(f, { force: true });
+      setTimeout(() => process.exit(0), 300);
+    });
+  };
+  host = await hostHub(p, { onEmpty: shutdown });
+  const view = await host.hub.openProject(p.cwd);
+  // Compatibilidade: arquivo com o MCP do agente principal (o `--ready-file` aponta para ele).
+  const ep = host.hub.mainEndpoint(view.id);
+  const mcpConfig = join(RUN, `mcp-${process.pid}.json`);
+  writeSecret(mcpConfig, mcpConfigJson(ep.url, ep.headers.Authorization.replace(/^Bearer /, '')));
+  extraFiles.push(mcpConfig);
+  if (p.readyFile) writeSecret(p.readyFile, JSON.stringify({ ...host.info, workspace: view.path, projectId: view.id, mcpConfig }));
+  process.on('SIGHUP', shutdown);
+  process.on('SIGTERM', shutdown);
+  await runMonitor(host.hub, { ...tuiOptions(host.hub, p, 'wide'), projectId: view.id, onSwitchProject: undefined });
+  shutdown();
+}
+
+// ------------------------------------------------------------------ zagent (tmux) e zagent open
+/** Decide o agente principal: --agent, o portal ou o padrão das configurações. */
 async function chooseAgent(p: Parsed): Promise<MainAgent | null> {
+  const loaded = loadSettings(HOME);
+  const saved = loaded.settings.agents.defaultMain;
   if (p.agent) return p.agent;
-  if (!process.stdout.isTTY || !process.stdin.isTTY) return p.savedAgent ?? 'claude';
-  const available = { claude: !!which('claude'), opencode: !!which('opencode') };
-  const choice = await runIntro({ skipAnimation: p.noIntro, initial: p.savedAgent, available });
-  if (choice) saveAgentChoice(choice);
+  if (!process.stdout.isTTY || !process.stdin.isTTY) return saved;
+  const available = { claude: !!backend('claude').resolve(), opencode: !!backend('opencode').resolve() };
+  // Antes do hub existir, as configurações do portal usam um hub sem projetos (só lê e grava o arquivo).
+  const local = new Hub({ home: HOME });
+  const choice = await runIntro({
+    skipAnimation: p.noIntro || !loaded.settings.ui.intro,
+    initial: saved,
+    available,
+    enabled: loaded.settings.agents.enabled,
+    theme: loaded.settings.ui.theme,
+    onTheme: async (theme) => {
+      const cur = (await local.getSettings()).settings;
+      await local.saveSettings({ ...cur, ui: { ...cur.ui, theme } });
+    },
+    onSettings: () => runSettings(local, tuiOptions(local, p, 'wide')),
+  });
+  const now = loadSettings(HOME).settings;
+  if (choice && choice !== now.agents.defaultMain) {
+    try {
+      saveSettings({ ...now, agents: { ...now.agents, defaultMain: choice } }, HOME);
+    } catch { /* segue sem gravar */ }
+  }
   return choice;
 }
 
+/** Janela do tmux de um projeto (pela opção @zproj). */
+function selectProjectWindow(projectId: string): void {
+  const line = tmux('list-windows', '-a', '-F', '#{window_id} #{@zproj}').stdout.split('\n').find((l) => l.endsWith(` ${projectId}`));
+  if (line) tmux('select-window', '-t', line.split(' ')[0]);
+}
+
+async function openInRunningHub(path: string): Promise<boolean> {
+  const api = await connectHub();
+  if (!api) return false;
+  const v = await api.openProject(path);
+  api.close();
+  if (process.env.TMUX) selectProjectWindow(v.id);
+  else process.stdout.write(`Projeto aberto numa aba nova do zAgent: ${v.name} (${v.path})\n`);
+  return true;
+}
+
 async function runAll(p: Parsed): Promise<void> {
+  // Já dentro de uma sessão do zAgent: abre o projeto numa aba nova desta sessão.
+  if (process.env.ZAGENT_HUB_SOCK && (await openInRunningHub(p.cwd))) return;
   const agent = await chooseAgent(p);
   if (!agent) return;
   p.agent = agent;
-  p.settings.workerAgent = p.workers ?? agent;
-  const hasTmux = spawnSync('tmux', ['-V'], { stdio: 'ignore' }).status === 0;
-  if (!hasTmux) {
+  const version = tmuxVersion();
+  if (version === null || version < 3.2) {
     process.stderr.write(
-      'tmux não encontrado, então vou abrir só o monitor aqui.\n' +
+      (version === null ? 'tmux não encontrado' : `tmux ${version} é antigo (o zAgent precisa do 3.2 ou mais novo)`) +
+        ', então vou abrir só o monitor aqui.\n' +
         `Abra OUTRO terminal nesta mesma pasta e rode:  zagent ${agent}\n\n` +
         (process.platform === 'win32'
           ? 'Dica: no Windows Terminal, Alt+Shift+D divide a janela.\n'
           : 'Dica: instale o tmux (brew install tmux / apt install tmux) para abrir tudo junto.\n'),
     );
     await new Promise((r) => setTimeout(r, 2500));
-    return runMonitor({ ...p, hint: true });
+    return runMonitorCmd(p);
   }
 
-  mkdirSync(RUN, { recursive: true, mode: 0o700 });
+  secureDir(RUN);
+  const settings = loadSettings(HOME).settings;
   const session = `zagent-${process.pid}`;
   const ready = join(RUN, `ready-${process.pid}.json`);
   rmSync(ready, { force: true });
-  const self = [process.execPath, process.argv[1]];
   const cols = process.stdout.columns || 200;
   const rows = process.stdout.rows || 50;
-  // -u: força UTF-8 (sem isso, terminais com locale ruim mostram bordas e ícones quebrados).
-  const tmux = (...args: string[]) => spawnSync('tmux', ['-u', ...args], { encoding: 'utf8' });
+  const layout = p.layout ?? (settings.ui.layout !== 'auto' ? settings.ui.layout : cols < 110 ? 'narrow' : 'wide');
+  const args = [
+    process.argv[1], 'hub', '--session', session, '--open', p.cwd, '--ready-file', ready, '--agent', agent, '--layout', layout,
+    ...(p.terminal === false ? ['--no-terminal'] : []), ...p.flagArgs, '--', ...p.extra,
+  ];
+  const logFd = openSync(join(HOME, 'hub.log'), 'a', 0o600);
+  // COLORTERM entra no ambiente da sessão (sem ele, tudo cai em 256 cores).
+  const child = spawn(process.execPath, args, {
+    detached: true,
+    stdio: ['ignore', logFd, logFd],
+    env: { ...process.env, ZAGENT_COLS: String(cols), ZAGENT_ROWS: String(rows), ZAGENT_LAYOUT: layout },
+  });
+  child.unref();
 
-  // Tela estreita (celular): 3 painéis lado a lado não cabem. Vira duas abas:
-  // "Trabalho" (agente em cima, terminal embaixo) e "Agentes" (monitor).
-  const narrow = p.layout === 'narrow' || (p.layout !== 'wide' && cols < 110);
-  const monitorCmd = [...self, 'monitor', ...settingsFlags(p.settings), '--ready-file', ready].map(q).join(' ');
-  const r = tmux(
-    'new-session', '-d', '-s', session, '-x', String(cols), '-y', String(rows),
-    '-c', p.settings.workspace, '-e', `ZAGENT_TMUX_SESSION=${session}`, '-e', `ZAGENT_LAYOUT=${narrow ? 'narrow' : 'wide'}`, monitorCmd,
-  );
-  if (r.status !== 0) die(`Não consegui abrir o tmux: ${r.stderr}`);
-
-  let info: SessionInfo | null = null;
-  for (let i = 0; i < 100 && !info; i++) {
+  let ok = false;
+  for (let i = 0; i < 150 && !ok; i++) {
     await new Promise((res) => setTimeout(res, 100));
-    try {
-      info = JSON.parse(readFileSync(ready, 'utf8'));
-    } catch { /* ainda não ficou pronto */ }
+    ok = existsSync(ready);
   }
   rmSync(ready, { force: true });
-  if (!info) {
-    tmux('kill-session', '-t', session);
-    die('O monitor não iniciou a tempo.');
-  }
-
-  // /exit no agente principal fecha a sessão inteira; o monitor recebe SIGHUP e para os agentes.
-  const cmd = mainCommand(agent, info, p.extra);
-  const envPrefix = Object.entries(cmd.env).map(([k, v]) => `${k}=${q(v)} `).join('');
-  const mainLine = envPrefix + [cmd.bin, ...cmd.args].map(q).join(' ');
-  const agentCmd = `${mainLine}; tmux kill-session -t ${q(session)}`;
-  // Seu terminal: um shell normal na pasta do projeto. Sair dele (exit) só fecha esse painel.
-  const userShell = process.env.SHELL && existsSync(process.env.SHELL) ? process.env.SHELL : existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
-  const ws = p.settings.workspace;
-  const paneId = (r: ReturnType<typeof tmux>) => r.stdout.trim();
-  const monitorPane = paneId(tmux('display-message', '-p', '-t', `${session}:0`, '#{pane_id}'));
-  const label = (pane: string, text: string) => tmux('set-option', '-p', '-t', pane, '@zlabel', text);
-
-  let agentPane: string;
-  let shellPane = '';
-  if (narrow) {
-    tmux('rename-window', '-t', `${session}:0`, 'Agentes');
-    agentPane = paneId(tmux('new-window', '-P', '-F', '#{pane_id}', '-t', session, '-n', 'Trabalho', '-c', ws, agentCmd));
-    if (p.terminal) shellPane = paneId(tmux('split-window', '-v', '-P', '-F', '#{pane_id}', '-l', '35%', '-t', agentPane, '-c', ws, userShell));
-  } else {
-    agentPane = paneId(tmux('split-window', '-h', '-b', '-P', '-F', '#{pane_id}', '-l', '58%', '-t', monitorPane, '-c', ws, agentCmd));
-    if (p.terminal) shellPane = paneId(tmux('split-window', '-v', '-P', '-F', '#{pane_id}', '-l', '32%', '-t', agentPane, '-c', ws, userShell));
-  }
-
-  // Visual: rótulos fixos nos painéis (o Claude troca o título do terminal, então não usamos o título),
-  // mouse para clicar/redimensionar, barra de status com as abas.
-  label(monitorPane, 'Agentes');
-  label(agentPane, AGENT_LABEL[agent]);
-  if (shellPane) label(shellPane, 'Terminal');
-  tmux('set-option', '-t', session, 'mouse', 'on');
-  tmux('set-option', '-t', session, 'pane-border-status', 'top');
-  tmux('set-option', '-t', session, 'pane-border-format', ' #{@zlabel} ');
-  tmux('set-option', '-t', session, 'pane-active-border-style', 'fg=colour215');
-  tmux('set-option', '-t', session, 'pane-border-style', 'fg=colour238');
-  tmux('set-option', '-t', session, 'status-style', 'bg=colour234,fg=colour244');
-  // No celular a barra é estreita: só o "z" e as abas, para as abas caberem.
-  tmux('set-option', '-t', session, 'status-left', narrow ? '#[fg=colour215,bold] z #[default]' : '#[fg=colour215,bold] zAgent #[default]');
-  // Formato das abas é opção de janela: aplica em cada uma.
-  for (const w of tmux('list-windows', '-t', session, '-F', '#{window_id}').stdout.split('\n').filter(Boolean)) {
-    tmux('set-option', '-w', '-t', w, 'window-status-format', ' #W ');
-    tmux('set-option', '-w', '-t', w, 'window-status-current-format', '#[fg=colour255,bg=colour61,bold] #W #[default]');
-  }
-  tmux(
-    'set-option', '-t', session, 'status-right',
-    narrow ? '' : ' clique para trocar de painel · q no monitor sai ',
-  );
-  if (narrow) tmux('select-window', '-t', `${session}:Trabalho`);
-  tmux('select-pane', '-t', agentPane);
+  if (!ok) die(`O zAgent não iniciou a tempo. Veja ${join(HOME, 'hub.log')}.`);
 
   if (process.env.TMUX) {
-    // Já dentro de um tmux: troca de sessão e volta na hora, então não há tela de saída.
     tmux('switch-client', '-t', session);
   } else {
     spawnSync('tmux', ['-u', 'attach-session', '-t', session], { stdio: 'inherit' });
@@ -439,19 +624,66 @@ async function runAll(p: Parsed): Promise<void> {
     if (tmux('has-session', '-t', session).status === 0) {
       process.stdout.write(`O zAgent continua rodando em segundo plano. Para voltar: tmux attach -t ${session}\n`);
     } else if (!p.noIntro) {
-      await runOutro();
+      await runOutro({ theme: loadSettings(HOME).settings.ui.theme });
     }
   }
 }
 
+async function runOpen(p: Parsed): Promise<void> {
+  const path = p.openPath ?? p.cwd;
+  if (!existsSync(path)) die(`Pasta não existe: ${path}`);
+  if (await openInRunningHub(path)) return;
+  // Nenhum zAgent rodando: abre um novo nesta pasta.
+  return runAll({ ...p, cwd: path });
+}
+
+// ------------------------------------------------------------------ zagent clean
+async function runClean(p: Parsed): Promise<void> {
+  const root = await repoRoot(p.cwd);
+  if (!root) die('A pasta não é um repositório git: não há worktrees do zAgent para limpar.');
+  const plan = await cleanPlan(root, liveAgentBranches(root));
+  if (!plan.items.length) return void process.stdout.write('Nada para limpar: nenhuma branch zagent/*.\n');
+  const out = process.stdout;
+  out.write(`Branch atual do projeto: ${plan.target}\n\n`);
+  for (const it of plan.items) {
+    const tags = [it.active ? 'AGENTE ATIVO' : it.merged ? 'juntada' : 'NÃO juntada', it.dirty ? 'mudanças não salvas' : ''].filter(Boolean);
+    out.write(`  ${it.branch}  (${tags.join(', ')})${it.worktree ? `\n      ${it.worktree}` : ''}\n`);
+  }
+  if (!p.yes && !p.force) {
+    out.write('\nNada foi apagado. Use --yes para apagar as juntadas e limpas, ou --force para incluir as não juntadas.\n');
+    return;
+  }
+  const r = await cleanApply(root, plan, { force: p.force });
+  out.write(`\nApagadas: ${r.removed.length ? r.removed.join(', ') : 'nenhuma'}\n`);
+  for (const k of r.kept) out.write(`Mantida: ${k.branch} (${k.reason})\n`);
+}
+
 // ------------------------------------------------------------------ main
 const p = parse(process.argv.slice(2));
-if (p.cmd === 'help') {
-  process.stdout.write(HELP + '\n');
-} else if (p.cmd === 'monitor') {
-  runMonitor(p).catch((e) => die(String(e?.stack ?? e)));
-} else if (p.cmd === 'claude' || p.cmd === 'opencode') {
-  runMain(p, p.cmd);
-} else {
-  runAll(p).catch((e) => die(String(e?.stack ?? e)));
+const fail = (e: unknown) => die(String((e as Error)?.stack ?? e));
+switch (p.cmd) {
+  case 'help':
+    process.stdout.write(HELP + '\n');
+    break;
+  case 'clean':
+    runClean(p).catch((e) => die(String((e as Error)?.message ?? e)));
+    break;
+  case 'monitor':
+    runMonitorCmd(p).catch(fail);
+    break;
+  case 'claude':
+  case 'opencode':
+    runAttach(p, p.cmd).catch(fail);
+    break;
+  case 'hub':
+    runHub(p).catch(fail);
+    break;
+  case 'main':
+    runMain(p).catch(fail);
+    break;
+  case 'open':
+    runOpen(p).catch(fail);
+    break;
+  default:
+    runAll(p).catch(fail);
 }
