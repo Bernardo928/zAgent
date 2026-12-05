@@ -270,6 +270,21 @@ test('apagar: juntada pede s; não juntada pede o nome do agente', async () => {
   assert.doesNotMatch(t, /✗ docs/);
 });
 
+test('apagar agente sem isolamento (pasta sem git): só tira o card, sem consultar o git', async () => {
+  const hub = new FakeHub();
+  const front = hub.agentsBy.p1.find((a) => a.name === 'front')!;
+  Object.assign(front, { isolated: false, branch: undefined, cwd: '/home/ana/dev/zagent' });
+  hub.failNext.cleanPlan = new Error('Command failed: git worktree list --porcelain');
+  const { press, shot } = await setup({ hub });
+  await press('G', 'D');
+  const t = text(shot());
+  assert.doesNotMatch(t, /Não consegui apagar|NÃO foi juntada/);
+  assert.match(t, /Os arquivos na pasta do projeto ficam/);
+  await press('s');
+  assert.deepEqual(hub.called('remove')[0].args, ['p1', 'id-front', { force: false }]);
+  assert.match(text(shot()), /✓ front apagado/);
+});
+
 test('limpeza: simulação, nível 2 só com juntados, nível 3 com não juntados', async () => {
   const { press, shot, hub } = await setup();
   await press('C');
