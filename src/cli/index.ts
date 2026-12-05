@@ -619,9 +619,33 @@ async function openInRunningHub(path: string): Promise<boolean> {
   return true;
 }
 
+/**
+ * Um zAgent já roda numa sessão do tmux (desanexada com Ctrl+b d, ou aberta em outro terminal): abre o
+ * projeto numa aba de lá e anexa. Um segundo hub veria o projeto só para leitura (a trava é do primeiro).
+ */
+async function attachRunningHub(path: string): Promise<boolean> {
+  const h = findHub();
+  if (!h?.session || tmux('has-session', '-t', h.session).status !== 0) return false;
+  const api = await connectHub();
+  if (!api) return false;
+  const v = await api.openProject(path);
+  api.close();
+  selectProjectWindow(v.id);
+  if (process.env.TMUX) {
+    tmux('switch-client', '-t', h.session);
+    return true;
+  }
+  spawnSync('tmux', ['-u', 'attach-session', '-t', h.session], { stdio: 'inherit' });
+  if (tmux('has-session', '-t', h.session).status === 0) {
+    process.stdout.write(`O zAgent continua rodando em segundo plano. Para voltar: tmux attach -t ${h.session}\n`);
+  }
+  return true;
+}
+
 async function runAll(p: Parsed): Promise<void> {
   // Já dentro de uma sessão do zAgent: abre o projeto numa aba nova desta sessão.
   if (process.env.ZAGENT_HUB_SOCK && (await openInRunningHub(p.cwd))) return;
+  if (!process.env.ZAGENT_HUB_SOCK && (await attachRunningHub(p.cwd))) return;
   const agent = await chooseAgent(p);
   if (!agent) return;
   p.agent = agent;

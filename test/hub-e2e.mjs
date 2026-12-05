@@ -121,6 +121,17 @@ try {
   const still = (await ctl.call('projects')).map((p) => p.id);
   check(still.includes(pa.id) && alive(S), `sair do \`zagent claude\` anexado não fecha o projeto: ${still.join(' ')}`);
 
+  // `zagent` fora da sessão (depois de Ctrl+b d) com o hub rodando: abre o projeto lá, sem subir outro hub.
+  const dsess = repo('zagent-hub-c-');
+  const before = spawnSync('tmux', ['list-sessions', '-F', '#{session_name}'], { encoding: 'utf8' }).stdout.trim().split('\n');
+  spawnSync(process.execPath, [cli, '--no-intro', '--cwd', dsess], { env, stdio: 'ignore', timeout: 30000 });
+  const after = spawnSync('tmux', ['list-sessions', '-F', '#{session_name}'], { encoding: 'utf8' }).stdout.trim().split('\n');
+  const psess = (await ctl.call('projects')).find((p) => p.path === dsess);
+  const extra = after.filter((x) => !before.includes(x));
+  for (const x of extra) spawnSync('tmux', ['kill-session', '-t', x]);
+  check(!!psess && !extra.length, `\`zagent\` com a sessão desanexada abre o projeto no hub dela (sessões novas: ${extra.join(' ') || 'nenhuma'})`);
+  if (psess) await ctl.call('closeProject', psess.id).catch(() => {});
+
   const ca = await mcp(await ctl.call('mainEndpoint', pa.id));
   const cb = await mcp(await ctl.call('mainEndpoint', pb.id));
   await ca.callTool({ name: 'spawn_agents', arguments: { agents: [{ name: 'api', task: 'WRITE:api.txt=ok faz a api' }] } });
