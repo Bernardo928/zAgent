@@ -385,7 +385,14 @@ async function runHub(p: Parsed): Promise<void> {
 
 // ------------------------------------------------------------------ zagent main / claude / opencode
 /** Roda o agente principal de um projeto; ao sair, avisa o hub (que fecha a aba do projeto). */
-async function runMainAgent(api: RemoteHubApi, projectId: string, agent: MainAgent, extra: string[], guardHook?: GuardHook): Promise<number> {
+async function runMainAgent(
+  api: RemoteHubApi,
+  projectId: string,
+  agent: MainAgent,
+  extra: string[],
+  guardHook?: GuardHook,
+  closeOnExit = true,
+): Promise<number> {
   const ep = await api.mainEndpoint(projectId);
   secureDir(RUN);
   const launch = backend(agent).mainCommand!({
@@ -438,7 +445,7 @@ async function runMainAgent(api: RemoteHubApi, projectId: string, agent: MainAge
     if ((await readRetryKey()) === 'q') break;
   }
   // /exit: fecha só este projeto (os agentes dele ficam interrompidos).
-  await Promise.race([api.mainExited(projectId).catch(() => {}), new Promise((r) => setTimeout(r, 8000))]);
+  if (closeOnExit) await Promise.race([api.mainExited(projectId).catch(() => {}), new Promise((r) => setTimeout(r, 8000))]);
   api.close();
   return code;
 }
@@ -488,7 +495,10 @@ async function runAttach(p: Parsed, agent: MainAgent): Promise<void> {
   const api = await connectHub();
   if (!api) die('Nenhum zAgent rodando. Abra outro terminal e rode `zagent monitor` primeiro (ou só `zagent`, com tmux).');
   const v = await api.openProject(p.cwd);
-  const code = await runMainAgent(api, v.id, agent, p.extra, await mainGuard(api, v.id));
+  // Hub com tmux: o projeto tem a aba dele, com o próprio agente principal. Este é um a mais, então
+  // sair dele não fecha o projeto (nem a sessão inteira, se for a última aba).
+  const inTmuxHub = !!findHub()?.session;
+  const code = await runMainAgent(api, v.id, agent, p.extra, await mainGuard(api, v.id), !inTmuxHub);
   if (!p.noIntro && process.stdout.isTTY) await runOutro({ theme: loadSettings(HOME).settings.ui.theme });
   process.exit(code);
 }
