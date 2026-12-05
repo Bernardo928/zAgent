@@ -29,6 +29,14 @@ async function boardCall(tool, args) {
 }
 
 process.stdin.on('end', async () => {
+  // Modo revisor (`--json-schema`): uma linha `--output-format json` com structured_output.
+  // Veredito por FAKE_REVIEW_VERDICT (APROVA, RECUSA ou DUVIDA); padrão RECUSA.
+  if (args.includes('--json-schema')) {
+    const veredito = process.env.FAKE_REVIEW_VERDICT || 'RECUSA';
+    const structured_output = { veredito, motivo: `revisor falso: ${veredito}` };
+    out({ type: 'result', subtype: 'success', is_error: false, result: '', structured_output, total_cost_usd: 0, num_turns: 1 });
+    return;
+  }
   const task = prompt.split('Sua tarefa:').pop();
   const { writeFileSync } = await import('node:fs');
   const notes = [];

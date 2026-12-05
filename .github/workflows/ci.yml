@@ -25,10 +25,18 @@ jobs:
       # O Electron 45 baixa o binário no primeiro uso; aqui, antes dos testes.
       - name: Electron
         run: node node_modules/electron/install.js
+      # claude e opencode de verdade, em versões fixas, para os e2e da guarda e do OpenCode.
+      # Nenhum teste usa token real: o claude fala com uma API falsa local, o revisor do guard
+      # é o claude falso (ZAGENT_CLAUDE_BIN) e o opencode usa um provedor falso.
+      - name: claude e opencode
+        run: npm install -g @anthropic-ai/claude-code@2.1.337 opencode-ai@1.19.6
       - run: npm run build
       - run: npm run typecheck
       - run: npm test
+      # Modo estrito: se a guarda ou o OpenCode pularem (binário ausente), o CI falha.
       - run: npm run test:e2e
+        env:
+          ZAGENT_E2E_STRICT: '1'
 
   audit:
     runs-on: ubuntu-latest
