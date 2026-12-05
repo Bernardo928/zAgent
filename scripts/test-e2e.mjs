@@ -1,4 +1,4 @@
-// npm run test:e2e: compila e roda os testes ponta a ponta. Nenhum usa o claude real (só o falso).
+// npm run test:e2e: compila e roda os testes ponta a ponta. A guarda e o agente principal usam o claude real contra a API falsa (zero tokens).
 // Cada teste sai com 0 (passou), 77 (pulado: falta tmux, opencode, Electron ou tela) ou outro código (falhou).
 // No Linux sem tela, o teste do desktop roda dentro do xvfb-run, se ele existir.
 import { spawnSync } from 'node:child_process';
@@ -13,14 +13,15 @@ const tests = [
   ['coordenação entre agentes', 'test/coord-e2e.mjs'],
   ['hub: vários projetos, histórico, merge e limpeza', 'test/hub-e2e.mjs'],
   ['guarda (claude real + API falsa)', 'test/guard-e2e.mjs'],
+  ['agente principal (claude real + API falsa)', 'test/main-real-e2e.mjs'],
   ['OpenCode', 'test/opencode-e2e.mjs'],
   ['desktop (Electron)', 'test/e2e.mjs'],
 ];
 const needsXvfb = (file) => file === 'test/e2e.mjs' && process.platform === 'linux' && !process.env.DISPLAY && has('xvfb-run', ['--help']);
 
-// ZAGENT_E2E_STRICT=1 (CI): guarda e OpenCode não podem pular; pulado conta como falha.
+// ZAGENT_E2E_STRICT=1 (CI): guarda, agente principal e OpenCode não podem pular; pulado conta como falha.
 const strict = process.env.ZAGENT_E2E_STRICT === '1';
-const mustRun = new Set(['test/guard-e2e.mjs', 'test/opencode-e2e.mjs']);
+const mustRun = new Set(['test/guard-e2e.mjs', 'test/main-real-e2e.mjs', 'test/opencode-e2e.mjs']);
 
 const results = [];
 for (const [name, file] of tests) {
