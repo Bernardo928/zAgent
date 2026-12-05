@@ -1,7 +1,7 @@
 // Hub falso para testes e capturas da TUI: dados em memória parecidos com os desenhos do design,
 // registro das chamadas e `emit` para simular eventos. Nunca chama agente nem git de verdade.
 import type { ApprovalView, CleanPlan, HubApi, HubEvent, MergePreview, MergeResult, ProjectView, ReviewingView } from '../../core/hub/api';
-import { DEFAULT_SETTINGS, type ZSettings } from '../../core/settings/schema';
+import { DEFAULT_SETTINGS, type AgentId, type ZSettings } from '../../core/settings/schema';
 import type { AgentSnapshot, AgentStatus, BoardMessage, FeedItem } from '../../core/types';
 
 export const T0 = 1_760_000_000_000;
@@ -170,7 +170,9 @@ export class FakeHub implements HubApi {
     return this.rec('openProject', [path], p);
   }
   closeProject(pid: string) { return this.rec('closeProject', [pid], undefined); }
-  getSettings() { return this.rec('getSettings', [], { settings: structuredClone(this.settings), warnings: [] as string[] }); }
+  /** Agente efetivo dos paralelos nesta sessão (undefined = o hub não informa). */
+  workerAgent?: AgentId;
+  getSettings() { return this.rec('getSettings', [], { settings: structuredClone(this.settings), warnings: [] as string[], workerAgent: this.workerAgent }); }
   saveSettings(s: ZSettings) {
     this.settings = structuredClone(s);
     return this.rec('saveSettings', [s], { settings: structuredClone(s), warnings: [] as string[] });

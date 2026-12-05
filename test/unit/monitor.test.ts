@@ -175,6 +175,15 @@ test('n: valida o nome e cria o agente', async () => {
   assert.deepEqual(hub.called('spawn')[0].args, ['p1', { name: 'novo', task: 'faz' }]);
 });
 
+test('n: mostra o agente que o hub vai usar de fato (--agent/--workers), não só o das configurações', async () => {
+  const hub = new FakeHub();
+  hub.settings.agents.defaultMain = 'opencode'; // gravado pelo portal numa vez anterior
+  hub.workerAgent = 'claude'; // esta sessão: zagent --agent claude
+  const { press, shot } = await setup({ hub });
+  await press('n');
+  assert.match(text(shot()), /Novo agente \(Claude Code, /);
+});
+
 test('aprovações: 1 aprova pelo answer; 2 recusa; catastrófico exige digitar aprovar', async () => {
   const { press, shot, hub } = await setup();
   await press('a');

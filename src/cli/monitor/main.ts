@@ -267,7 +267,7 @@ export class MainView implements View {
   private openNew(app: App) {
     const s = app.settings;
     const main = s?.agents.defaultMain ?? 'claude';
-    const id = !s || s.agents.defaultWorker === 'same' ? main : s.agents.defaultWorker;
+    const id = app.workerAgent ?? (!s || s.agents.defaultWorker === 'same' ? main : s.agents.defaultWorker);
     const model = s?.agents.models[id]?.worker || 'padrão da CLI';
     this.field = { kind: 'name', tf: new TextField(), prompt: `Novo agente (${agentLabel(id)}, ${model}). Nome:` };
   }

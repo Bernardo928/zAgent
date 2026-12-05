@@ -2,7 +2,7 @@
 // de telas e as teclas globais (docs/design-tui.md, seções 4 e 5.1). Sem terminal: quem desenha é
 // ./index.ts (runMonitor); os testes usam o hub falso (./fakeHub.ts).
 import type { ApprovalView, HubApi, HubEvent, ProjectView, ReviewingView } from '../../core/hub/api';
-import type { ZSettings } from '../../core/settings/schema';
+import type { AgentId, ZSettings } from '../../core/settings/schema';
 import type { AgentSnapshot, BoardMessage, FeedItem } from '../../core/types';
 import type { ColorLevel } from '../tui/color';
 import { getTheme } from '../tui/theme';
@@ -54,6 +54,8 @@ export class App {
   /** Comandos que o revisor de comandos está analisando. */
   reviewing: ReviewingView[] = [];
   settings?: ZSettings;
+  /** Agente dos paralelos nesta sessão, segundo o hub (vale --agent/--workers). */
+  workerAgent?: AgentId;
   settingsWarnings: string[] = [];
   conn: Conn = 'loading';
   views: View[] = [];
@@ -97,6 +99,7 @@ export class App {
       this.projects = projects;
       this.approvals = approvals;
       this.settings = s.settings;
+      this.workerAgent = s.workerAgent;
       this.settingsWarnings = s.warnings;
       this.pid = this.opts.projectId && projects.some((p) => p.id === this.opts.projectId) ? this.opts.projectId : (projects[0]?.id ?? '');
       await this.loadProject();
@@ -152,6 +155,7 @@ export class App {
       }
       case 'settings':
         this.settings = ev.settings;
+        this.workerAgent = ev.workerAgent ?? this.workerAgent;
         this.settingsWarnings = ev.warnings;
         break;
       case 'closing':

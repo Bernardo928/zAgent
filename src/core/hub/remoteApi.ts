@@ -111,6 +111,6 @@ export class RemoteHubApi implements HubApi {
   agentsInfo = () => this.call<Record<AgentId, AgentInfo>>('agentsInfo');
   openProject = (path: string) => this.call<ProjectView>('openProject', path);
   closeProject = (p: string) => this.call<void>('closeProject', p);
-  getSettings = () => this.call<{ settings: ZSettings; warnings: string[] }>('getSettings');
+  getSettings = () => this.call<{ settings: ZSettings; warnings: string[]; workerAgent?: AgentId }>('getSettings');
   saveSettings = (s: ZSettings) => this.call<{ settings: ZSettings; warnings: string[] }>('saveSettings', s);
 }
