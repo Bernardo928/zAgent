@@ -13,7 +13,7 @@ import { killOrphan, type ProcRef } from '../util/orphan';
 import { secureDir } from '../util/secret';
 import { writeAtomic } from './atomic';
 import { appendJsonl, compactJsonl, readJsonl } from './jsonl';
-import { acquireLock, releaseLock } from './lock';
+import { acquireLock, pidAlive, releaseLock } from './lock';
 
 export const SCHEMA = 1;
 export const FEED_KEEP = 2000;
@@ -203,11 +203,8 @@ export function liveAgentBranches(projectRoot: string): Map<string, { agentId: s
   let hubAlive = false;
   try {
     const { pid } = JSON.parse(readFileSync(join(dir, 'lock'), 'utf8'));
-    process.kill(pid, 0);
-    hubAlive = true;
-  } catch (e) {
-    hubAlive = (e as NodeJS.ErrnoException).code === 'EPERM';
-  }
+    hubAlive = Number.isInteger(pid) && pidAlive(pid);
+  } catch { /* sem trava */ }
   if (!existsSync(join(dir, 'agents'))) return out;
   for (const f of readdirSync(join(dir, 'agents'))) {
     try {

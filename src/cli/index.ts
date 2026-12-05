@@ -15,6 +15,7 @@ import { MAIN_PROMPT, mcpConfigJson } from '../core/orchestrator/prompts';
 import { cleanApply, cleanPlan } from '../core/orchestrator/review';
 import { loadSettings, saveSettings, zagentHome } from '../core/settings/store';
 import { liveAgentBranches } from '../core/store/projectStore';
+import { pidAlive } from '../core/store/lock';
 import type { WorkerAgent, WorkerPermission } from '../core/types';
 import { secureDir, writeSecret } from '../core/util/secret';
 import { runIntro, runOutro, type MainAgent } from './intro';
@@ -217,14 +218,7 @@ interface HubInfo {
   startedAt: number;
 }
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
+const alive = pidAlive;
 
 /** O hub desta sessão do tmux (ZAGENT_HUB_SOCK) ou o mais recente vivo. */
 function findHub(): HubInfo | null {
@@ -391,7 +385,14 @@ async function runHub(p: Parsed): Promise<void> {
 
 // ------------------------------------------------------------------ zagent main / claude / opencode
 /** Roda o agente principal de um projeto; ao sair, avisa o hub (que fecha a aba do projeto). */
-async function runMainAgent(api: RemoteHubApi, projectId: string, agent: MainAgent, extra: string[], guardHook?: GuardHook): Promise<number> {
+async function runMainAgent(
+  api: RemoteHubApi,
+  projectId: string,
+  agent: MainAgent,
+  extra: string[],
+  guardHook?: GuardHook,
+  closeOnExit = true,
+): Promise<number> {
   const ep = await api.mainEndpoint(projectId);
   secureDir(RUN);
   const launch = backend(agent).mainCommand!({
@@ -444,7 +445,7 @@ async function runMainAgent(api: RemoteHubApi, projectId: string, agent: MainAge
     if ((await readRetryKey()) === 'q') break;
   }
   // /exit: fecha só este projeto (os agentes dele ficam interrompidos).
-  await Promise.race([api.mainExited(projectId).catch(() => {}), new Promise((r) => setTimeout(r, 8000))]);
+  if (closeOnExit) await Promise.race([api.mainExited(projectId).catch(() => {}), new Promise((r) => setTimeout(r, 8000))]);
   api.close();
   return code;
 }
@@ -494,7 +495,10 @@ async function runAttach(p: Parsed, agent: MainAgent): Promise<void> {
   const api = await connectHub();
   if (!api) die('Nenhum zAgent rodando. Abra outro terminal e rode `zagent monitor` primeiro (ou só `zagent`, com tmux).');
   const v = await api.openProject(p.cwd);
-  const code = await runMainAgent(api, v.id, agent, p.extra, await mainGuard(api, v.id));
+  // Hub com tmux: o projeto tem a aba dele, com o próprio agente principal. Este é um a mais, então
+  // sair dele não fecha o projeto (nem a sessão inteira, se for a última aba).
+  const inTmuxHub = !!findHub()?.session;
+  const code = await runMainAgent(api, v.id, agent, p.extra, await mainGuard(api, v.id), !inTmuxHub);
   if (!p.noIntro && process.stdout.isTTY) await runOutro({ theme: loadSettings(HOME).settings.ui.theme });
   process.exit(code);
 }
@@ -615,9 +619,33 @@ async function openInRunningHub(path: string): Promise<boolean> {
   return true;
 }
 
+/**
+ * Um zAgent já roda numa sessão do tmux (desanexada com Ctrl+b d, ou aberta em outro terminal): abre o
+ * projeto numa aba de lá e anexa. Um segundo hub veria o projeto só para leitura (a trava é do primeiro).
+ */
+async function attachRunningHub(path: string): Promise<boolean> {
+  const h = findHub();
+  if (!h?.session || tmux('has-session', '-t', h.session).status !== 0) return false;
+  const api = await connectHub();
+  if (!api) return false;
+  const v = await api.openProject(path);
+  api.close();
+  selectProjectWindow(v.id);
+  if (process.env.TMUX) {
+    tmux('switch-client', '-t', h.session);
+    return true;
+  }
+  spawnSync('tmux', ['-u', 'attach-session', '-t', h.session], { stdio: 'inherit' });
+  if (tmux('has-session', '-t', h.session).status === 0) {
+    process.stdout.write(`O zAgent continua rodando em segundo plano. Para voltar: tmux attach -t ${h.session}\n`);
+  }
+  return true;
+}
+
 async function runAll(p: Parsed): Promise<void> {
   // Já dentro de uma sessão do zAgent: abre o projeto numa aba nova desta sessão.
   if (process.env.ZAGENT_HUB_SOCK && (await openInRunningHub(p.cwd))) return;
+  if (!process.env.ZAGENT_HUB_SOCK && (await attachRunningHub(p.cwd))) return;
   const agent = await chooseAgent(p);
   if (!agent) return;
   p.agent = agent;

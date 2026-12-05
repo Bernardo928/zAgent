@@ -293,10 +293,19 @@ export class RemoveView implements View {
   }
   /** Juntada e sem mudanças: nível 2. O resto: nível 3, digitando o nome. */
   get safe() {
-    return !!this.item && this.item.merged && !this.item.dirty;
+    return this.shared || (!!this.item && this.item.merged && !this.item.dirty);
+  }
+  /** Sem isolamento (pasta sem git ou --no-isolate): não há worktree nem branch; só o card sai. */
+  get shared() {
+    return !this.agent.isolated || !this.agent.branch;
   }
 
   private async load(app: App) {
+    if (this.shared) {
+      this.state = 'ask';
+      this.c = new Confirm(2, '', app.now());
+      return app.changed();
+    }
     try {
       const plan = await app.api.cleanPlan(app.pid);
       this.item = plan.items.find((i) => i.agentId === this.agent.id || (!!this.agent.branch && i.branch === this.agent.branch));
@@ -329,6 +338,15 @@ export class RemoveView implements View {
     const dir = shortDir(it?.worktree ?? `.zagent/worktrees/${nm}`);
     const branch = clean(it?.branch ?? this.agent.branch ?? '');
     const c = this.c!;
+    if (this.shared) {
+      const body = [
+        line([seg(' '), seg(`Tirar ${nm} do monitor?`, 'fg', { bold: true })]),
+        ...para('Os arquivos na pasta do projeto ficam como estão.', W),
+        blank(),
+        ...para(c.hint || 's apaga, n cancela.', W, c.hint ? 'warn' : 'fg'),
+      ];
+      return frame(app, W, H, t, body, [['s', 'apagar'], ['n', 'cancelar']], { help: false, right: [] });
+    }
     if (this.safe) {
       const body = [
         line([seg(' '), seg(`Apagar o trabalho de ${nm}?`, 'fg', { bold: true })]),
@@ -370,7 +388,7 @@ export class RemoveView implements View {
     try {
       await app.api.remove(app.pid, this.agent.id, { force: !this.safe });
       app.agents = app.agents.filter((a) => a.id !== this.agent.id);
-      app.flash(`✓ ${nm} apagado: pasta e branch ${clean(this.item?.branch ?? this.agent.branch ?? '')}.`);
+      app.flash(this.shared ? `✓ ${nm} apagado.` : `✓ ${nm} apagado: pasta e branch ${clean(this.item?.branch ?? this.agent.branch ?? '')}.`);
     } catch (e) {
       app.flash(`✗ Não consegui apagar ${nm}: ${why(e)}.`, 6000);
     }

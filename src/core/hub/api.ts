@@ -136,7 +136,7 @@ export type HubEvent =
   | { t: 'board'; projectId: string; msg: BoardMessage }
   | { t: 'projects'; projects: ProjectView[] }
   | { t: 'approvals'; pending: ApprovalView[]; reviewing?: ReviewingView[] }
-  | { t: 'settings'; settings: ZSettings; warnings: string[] }
+  | { t: 'settings'; settings: ZSettings; warnings: string[]; workerAgent?: AgentId }
   /** O hub vai fechar (última aba, ou erro). */
   | { t: 'closing' };
 
@@ -186,6 +186,7 @@ export interface HubApi {
   /** Para os agentes do projeto (ficam "interrompidos") e fecha a aba dele. */
   closeProject(projectId: string): Promise<void>;
 
-  getSettings(): Promise<{ settings: ZSettings; warnings: string[] }>;
+  /** workerAgent: o agente dos paralelos nesta sessão (vale --agent/--workers, além das configurações). */
+  getSettings(): Promise<{ settings: ZSettings; warnings: string[]; workerAgent?: AgentId }>;
   saveSettings(settings: ZSettings): Promise<{ settings: ZSettings; warnings: string[] }>;
 }
