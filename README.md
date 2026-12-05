@@ -171,8 +171,12 @@ rodam como você, na sua máquina. Exemplos do que ela não pega:
 - O worktree sai do último commit: mudanças não commitadas na sua pasta não chegam aos agentes.
 - Projeto sem git: os agentes trabalham direto na pasta (o card mostra `sem isolamento`).
 - Os agentes rodam como o seu usuário, então conseguem ler os arquivos 0600 de `~/.zagent/run/`
-  (tokens do MCP). O token que aprova comandos nunca é entregue aos agentes: as decisões só saem da
-  TUI pelo socket de controle.
+  (tokens do MCP). O token que aprova comandos não é entregue aos agentes por padrão: as decisões só
+  saem da TUI pelo socket de controle. Mas um agente que roda código seu (`node x.js`) consegue
+  chegar a ele (lendo o token do `zagent main` e abrindo um projeto para pegar o token do novo
+  monitor) e aprovar os próprios comandos. Fechar essa brecha fica para a v0.3.
+- Na política `Sim automático`, a guarda decide pela pasta que o agente diz estar, não pela pasta
+  real depois de um `cd`; nos testes nenhum caso real escapou, mas a garantia é só dos testes.
 - O histórico `.zagent/state` de um repositório clonado não é confiável: o zAgent só usa registros que
   passam na checagem (caminho real dentro de `.zagent`, sem symlink, branch `zagent/*`, ids de sessão
   no formato esperado), mas não abra projetos de origem duvidosa achando que o histórico é seguro.
