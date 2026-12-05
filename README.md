@@ -170,6 +170,14 @@ rodam como você, na sua máquina. Exemplos do que ela não pega:
   bancos de teste.
 - O worktree sai do último commit: mudanças não commitadas na sua pasta não chegam aos agentes.
 - Projeto sem git: os agentes trabalham direto na pasta (o card mostra `sem isolamento`).
+- Os agentes rodam como o seu usuário, então conseguem ler os arquivos 0600 de `~/.zagent/run/`
+  (tokens do MCP). O token que aprova comandos nunca é entregue aos agentes: as decisões só saem da
+  TUI pelo socket de controle.
+- O histórico `.zagent/state` de um repositório clonado não é confiável: o zAgent só usa registros que
+  passam na checagem (caminho real dentro de `.zagent`, sem symlink, branch `zagent/*`, ids de sessão
+  no formato esperado), mas não abra projetos de origem duvidosa achando que o histórico é seguro.
+- Merges e commits automáticos do zAgent rodam sem os hooks do repositório (`core.hooksPath=/dev/null`,
+  `--no-verify`): seus hooks de pre-commit não rodam nesses commits.
 
 O que ajuda de verdade: worktree por agente (padrão), ler o diff antes de juntar, `Perguntar` em
 projetos sensíveis e `--permission safe` (sem shell) quando o agente só precisa ler e editar.

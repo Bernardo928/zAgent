@@ -120,7 +120,7 @@ export class CleanView implements View {
       if (on) this.focus = body.length;
     });
     body.push(blank(), ...para(wide ? 'Nunca mexe em agente rodando. Só apaga dentro de .zagent/. Pela linha de comando: zagent clean.' : 'Nunca mexe em agente rodando. Só apaga em .zagent/.', W, 'muted'));
-    const keys: KeyPair[] = [['↑↓', 'escolher'], ['espaço', 'marcar'], ['D', 'apagar marcados'], ['esc', 'voltar']];
+    const keys: KeyPair[] = wide ? [['↑↓', 'escolher'], ['espaço', 'marcar'], ['D', 'apagar marcados'], ['esc', 'voltar']] : [['espaço', 'marcar'], ['D', 'apagar'], ['esc', 'voltar']];
     if (wide) return frame(app, W, H, [...t, seg('  simulação: nada foi apagado ainda', 'muted')], body, keys);
     return frame(app, W, H, t, body, keys, { right: [seg('simulação', 'muted')] });
   }

@@ -275,6 +275,10 @@ test('limpeza: simulação, nível 2 só com juntados, nível 3 com não juntado
   await press('C');
   assert.match(text(shot()), /Nada foi apagado ainda\. Marcados: 2, só os juntados\./);
   assert.match(shot(110, 30)[0], /Limpeza  zagent  simulação: nada foi apagado ainda/);
+  for (const w of [46, 60]) {
+    const lines = shot(w, 30);
+    assert.match(lines[lines.length - 1], /D.*apagar/);
+  }
   assert.match(text(shot(110, 30)), /docs +não juntada +worktree \+ branch +\.zagent\/worktrees\/docs +2 commits só nessa branch/);
   await press('D');
   assert.match(text(shot()), /Apagar 2 itens juntados\?/);
