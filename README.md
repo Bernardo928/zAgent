@@ -182,6 +182,9 @@ rodam como você, na sua máquina. Exemplos do que ela não pega:
   no formato esperado), mas não abra projetos de origem duvidosa achando que o histórico é seguro.
 - Merges e commits automáticos do zAgent rodam sem os hooks do repositório (`core.hooksPath=/dev/null`,
   `--no-verify`): seus hooks de pre-commit não rodam nesses commits.
+- OpenCode recém-instalado: na primeira execução, dois agentes em paralelo disputam a criação do banco
+  local do opencode e um deles pode falhar (`Failed query: CREATE TABLE`). Rode `opencode models` uma
+  vez antes de usar com o zAgent.
 
 O que ajuda de verdade: worktree por agente (padrão), ler o diff antes de juntar, `Perguntar` em
 projetos sensíveis e `--permission safe` (sem shell) quando o agente só precisa ler e editar.

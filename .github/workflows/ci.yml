@@ -30,6 +30,10 @@ jobs:
       # é o claude falso (ZAGENT_CLAUDE_BIN) e o opencode usa um provedor falso.
       - name: claude e opencode
         run: npm install -g @anthropic-ai/claude-code@2.1.337 opencode-ai@1.19.6
+      # Na primeira execução, dois opencode em paralelo disputam a criação do banco local
+      # (falha "Failed query: CREATE TABLE"). Uma chamada sozinha antes cria o banco.
+      - name: aquecer o opencode
+        run: timeout 120 opencode models > /dev/null
       - run: npm run build
       - run: npm run typecheck
       - run: npm test

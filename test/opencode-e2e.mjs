@@ -48,7 +48,7 @@ await client.callTool({ name: 'spawn_agents', arguments: { agents: [
 await sleep(1500);
 console.log(execSync(`tmux capture-pane -p -t ${S}`, { encoding: 'utf8' }).split('\n').filter((l) => l.trim()).slice(0, 14).join('\n'));
 // Prazo da requisição MCP maior que o do wait_agents (o padrão do SDK é 60 s).
-const res = await client.callTool({ name: 'wait_agents', arguments: { timeout_seconds: 120 } }, undefined, { timeout: 180_000 });
+const res = await client.callTool({ name: 'wait_agents', arguments: { timeout_seconds: 300 } }, undefined, { timeout: 360_000 });
 console.log(`\n--- wait_agents (${((Date.now() - t0) / 1000).toFixed(1)}s) ---\n` + res.content[0].text);
 await sleep(400);
 writeFileSync(join(process.env.SHOTS || '/tmp', 'oc-monitor.ansi'), execSync(`tmux capture-pane -e -p -t ${S}`, { encoding: 'utf8' }));
