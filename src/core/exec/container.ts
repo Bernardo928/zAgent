@@ -13,9 +13,11 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { chownSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { AgentRef, ExecutionTarget, Launch, Workspace } from '../backends/types';
 import { NO_HOOKS, createWorktree, git, repoRoot, slug } from '../orchestrator/git';
+import { pidAlive } from '../store/lock';
 import { secureDir } from '../util/secret';
 
 /** O container não está disponível: o agente não roda (e nunca cai para o modo Terminal). */
@@ -63,6 +65,10 @@ export const IN = '/zagent/in';
 export const OUT = '/zagent/out';
 export const WORK = '/work';
 export const DIST = '/zagent/dist';
+/** Dono dos containers abertos por este processo (máquina:pid). */
+export const OWNER = `${hostname()}:${process.pid}`;
+/** Prefixo dos volumes de $HOME do container (um por projeto). */
+export const HOME_VOLUME = 'zagent-home-';
 /** Node da imagem (node:22-bookworm-slim). */
 const NODE = '/usr/local/bin/node';
 
@@ -132,6 +138,8 @@ export interface RunPlan {
   /** Arquivos a gravar na pasta de entrada (caminho relativo a ela) e o stdin já traduzido. */
   files: Array<{ rel: string; content: string; mode: number }>;
   stdin: string;
+  /** Volume do $HOME do container (criado antes, com o rótulo zagent=1). */
+  home: string;
 }
 
 /**
@@ -185,12 +193,14 @@ export function planRun(o: {
   }
 
   const bin = launch.bin === process.execPath ? NODE : basename(launch.bin);
-  const home = `zagent-home-${createHash('sha256').update(ws.cwd).digest('hex').slice(0, 16)}`;
+  const home = `${HOME_VOLUME}${createHash('sha256').update(ws.cwd).digest('hex').slice(0, 16)}`;
   const args = [
     'run', '--rm', '-i', '--init',
     '--name', o.name,
     '--label', 'zagent=1',
     '--label', `zagent.agent=${slug(agent.name)}`,
+    // Quem abriu: um container cujo dono morreu (hub derrubado) é órfão e sai na próxima limpeza.
+    '--label', `zagent.owner=${OWNER}`,
     '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges',
     '--pids-limit', '2048',
@@ -209,7 +219,7 @@ export function planRun(o: {
     'bash', `${IN}/run.sh`, bin, ...launch.args.map(map),
   ];
   files.push({ rel: 'run.sh', content: WRAPPER, mode: 0o700 });
-  return { args, env, files, stdin: map(launch.stdin ?? '') };
+  return { args, env, files, stdin: map(launch.stdin ?? ''), home };
 }
 
 export class ContainerTarget implements ExecutionTarget {
@@ -219,6 +229,7 @@ export class ContainerTarget implements ExecutionTarget {
   private readonly runtime: 'docker' | 'podman';
   private readonly bin: string;
   private readonly image: string;
+  private reaped = false;
 
   constructor(private o: ContainerOptions) {
     const env = process.env.ZAGENT_CONTAINER_RUNTIME;
@@ -286,6 +297,11 @@ export class ContainerTarget implements ExecutionTarget {
 
   async prepare(agent: AgentRef, project: string): Promise<Workspace | null> {
     const info = this.check();
+    if (!this.reaped) {
+      // Uma vez por processo: tira os containers de um hub que caiu (dono morto nesta máquina).
+      this.reaped = true;
+      void listLeftovers(this.bin).then((l) => removeLeftovers(l, this.bin, { unowned: false, volumes: false })).catch(() => {});
+    }
     // Um IP abre o listener no gateway; um nome (host.docker.internal, host.containers.internal) só
     // passa a ser aceito no cabeçalho Host, e só nas rotas /agent/<id>.
     if (this.o.mcp) {
@@ -336,6 +352,10 @@ export class ContainerTarget implements ExecutionTarget {
       hostEnv: process.env,
     });
     for (const f of plan.files) writeFileSync(join(dir, 'in', f.rel), f.content, { mode: f.mode, flag: 'wx' });
+    // Volume com rótulo, para `zagent containers` achar e apagar. Se já existe, nada muda.
+    try {
+      this.rt(['volume', 'create', '--label', 'zagent=1', plan.home]);
+    } catch { /* o docker run cria sem rótulo; o nome basta para achar */ }
     // Outro uid no container (o host é root): a pasta passa a ser dele.
     if (process.getuid?.() === 0 && user.uid !== 0) chownTree(dir, user.uid, user.gid);
 
@@ -427,6 +447,67 @@ export class ContainerTarget implements ExecutionTarget {
     rmSync(dir, { recursive: true, force: true });
     return { leftover };
   }
+}
+
+export interface Leftovers {
+  /** Containers do zAgent que ninguém controla: o dono morreu, ou não tem dono (versão 0.3.0). */
+  orphans: Array<{ id: string; name: string; state: string; owner?: string }>;
+  /** Containers de um zAgent vivo (não mexe). */
+  live: number;
+  /** Volumes de $HOME dos containers (zagent-home-*). */
+  volumes: string[];
+}
+
+const run = (bin: string, args: string[]) =>
+  new Promise<string>((res, rej) =>
+    execFile(bin, args, { encoding: 'utf8', timeout: 30000 }, (e, out) => (e ? rej(e) : res(String(out).trim()))),
+  );
+
+/** Lista o que sobrou do modo Container: containers órfãos e volumes de $HOME. */
+export async function listLeftovers(bin = 'docker'): Promise<Leftovers> {
+  // No podman, .Labels é um mapa; no docker, .Label "x" lê um rótulo.
+  const label = /podman/.test(basename(bin)) ? '{{index .Labels "zagent.owner"}}' : '{{.Label "zagent.owner"}}';
+  const rows = (await run(bin, ['ps', '-a', '--filter', 'label=zagent=1', '--format', `{{.ID}}\t{{.Names}}\t{{.State}}\t${label}`]))
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => {
+      const [id, name, state, owner] = l.split('\t');
+      return { id, name, state, owner: owner || undefined };
+    });
+  const me = hostname();
+  const orphans: Leftovers['orphans'] = [];
+  let live = 0;
+  for (const r of rows) {
+    const m = /^(.*):(\d+)$/.exec(r.owner ?? '');
+    // Dono em outra máquina (Docker remoto): não dá para saber se está vivo; fica.
+    if (m && (m[1] !== me || pidAlive(Number(m[2])))) live++;
+    else orphans.push(r);
+  }
+  const volumes = (await run(bin, ['volume', 'ls', '-q', '--filter', `name=${HOME_VOLUME}`]))
+    .split('\n')
+    .filter((v) => v.startsWith(HOME_VOLUME));
+  return { orphans, live, volumes };
+}
+
+/**
+ * Remove os órfãos (os sem dono só com `unowned`) e, com `volumes`, os volumes de $HOME que nenhum
+ * container usa (o runtime recusa apagar volume em uso). Apagar o volume perde a sessão salva da CLI.
+ */
+export async function removeLeftovers(
+  l: Leftovers,
+  bin = 'docker',
+  o: { unowned: boolean; volumes: boolean },
+): Promise<{ removed: string[]; kept: string[] }> {
+  const removed: string[] = [];
+  const kept: string[] = [];
+  for (const c of l.orphans) {
+    if (!c.owner && !o.unowned) continue;
+    await run(bin, ['rm', '-f', c.id]).then(() => removed.push(c.name), () => kept.push(c.name));
+  }
+  if (o.volumes) {
+    for (const v of l.volumes) await run(bin, ['volume', 'rm', v]).then(() => removed.push(v), () => kept.push(`${v} (em uso)`));
+  }
+  return { removed, kept };
 }
 
 /** Roda o git com `input` na entrada padrão (sem bloquear o processo). */

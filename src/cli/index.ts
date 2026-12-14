@@ -7,6 +7,7 @@ import { backend } from '../core/backends/registry';
 import type { GuardHook } from '../core/backends/types';
 import { startControl } from '../core/hub/control';
 import { createHubGuard } from '../core/hub/guard';
+import { listLeftovers, removeLeftovers, type Leftovers } from '../core/exec/container';
 import { Hub, type HubOverrides } from '../core/hub/hub';
 import { guardHookFor } from '../core/guard/hookConfig';
 import { RemoteHubApi } from '../core/hub/remoteApi';
@@ -37,6 +38,9 @@ Uso:
   zagent opencode [-- args extras]   abre o OpenCode ligado ao zAgent que já está rodando
   zagent clean [--yes|--force]       lista worktrees e branches zagent/* do projeto; --yes apaga as juntadas,
                                      --force também as não juntadas (nunca as de agente rodando)
+  zagent containers [--yes] [--volumes]
+                                     modo Container: lista containers órfãos (o zAgent que abriu caiu) e os
+                                     volumes de $HOME; --yes apaga os órfãos, --volumes também os volumes sem uso
   zagent help
 
 Opções (têm prioridade sobre as configurações):
@@ -58,7 +62,7 @@ Fechar a última aba encerra o zAgent.
 No monitor: ↑↓ escolhe · enter abre · s para · r retoma · m mensagem · n novo · x arquiva · [ ] projeto · q fecha
 Configuração em ${join(HOME, 'settings.json')}.`;
 
-type Cmd = 'run' | 'monitor' | 'claude' | 'opencode' | 'help' | 'clean' | 'open' | 'hub' | 'main';
+type Cmd = 'run' | 'monitor' | 'claude' | 'opencode' | 'help' | 'clean' | 'open' | 'hub' | 'main' | 'containers';
 
 interface Parsed {
   cmd: Cmd;
@@ -74,6 +78,7 @@ interface Parsed {
   hint?: boolean;
   yes?: boolean;
   force?: boolean;
+  volumes?: boolean;
   project?: string;
   session?: string;
   openPath?: string;
@@ -109,6 +114,7 @@ function parse(argv: string[]): Parsed {
       case 'opencode':
       case 'help':
       case 'clean':
+      case 'containers':
       case 'hub':
       case 'main':
         out.cmd = a;
@@ -182,6 +188,9 @@ function parse(argv: string[]): Parsed {
         break;
       case '--yes':
         out.yes = true;
+        break;
+      case '--volumes':
+        out.volumes = true;
         break;
       case '--force':
         out.force = true;
@@ -755,6 +764,30 @@ async function runClean(p: Parsed): Promise<void> {
   for (const k of r.kept) out.write(`Mantida: ${k.branch} (${k.reason})\n`);
 }
 
+// ------------------------------------------------------------------ containers
+async function runContainers(p: Parsed): Promise<void> {
+  const rtName = process.env.ZAGENT_CONTAINER_RUNTIME === 'podman' ? 'podman' : 'docker';
+  const out = process.stdout;
+  let l: Leftovers;
+  try {
+    l = await listLeftovers(rtName);
+  } catch (e) {
+    die(`Não consegui falar com o ${rtName}: ${String((e as Error).message).split('\n')[0]}`);
+  }
+  out.write(`Containers do zAgent rodando agora: ${l.live}\n`);
+  out.write(`Órfãos: ${l.orphans.length ? '' : 'nenhum'}\n`);
+  for (const c of l.orphans) out.write(`  ${c.name} (${c.state}${c.owner ? `, dono ${c.owner} não está mais rodando` : ', sem dono: versão 0.3.0'})\n`);
+  out.write(`Volumes de $HOME: ${l.volumes.length ? '' : 'nenhum'}\n`);
+  for (const v of l.volumes) out.write(`  ${v}\n`);
+  if (!p.yes && !p.volumes) {
+    out.write('\nNada foi apagado. --yes apaga os órfãos; --volumes apaga também os volumes sem uso (perde a sessão salva da CLI).\n');
+    return;
+  }
+  const r = await removeLeftovers(l, rtName, { unowned: true, volumes: p.volumes === true });
+  out.write(`\nApagados: ${r.removed.length ? r.removed.join(', ') : 'nenhum'}\n`);
+  for (const k of r.kept) out.write(`Mantido: ${k}\n`);
+}
+
 // ------------------------------------------------------------------ main
 const p = parse(process.argv.slice(2));
 const fail = (e: unknown) => die(String((e as Error)?.stack ?? e));
@@ -764,6 +797,9 @@ switch (p.cmd) {
     break;
   case 'clean':
     runClean(p).catch((e) => die(String((e as Error)?.message ?? e)));
+    break;
+  case 'containers':
+    runContainers(p).catch((e) => die(String((e as Error)?.message ?? e)));
     break;
   case 'monitor':
     runMonitorCmd(p).catch(fail);

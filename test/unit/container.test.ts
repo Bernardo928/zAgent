@@ -4,17 +4,17 @@
 // (como root, use USER_UID=1000: o container roda como 1000:1000). ZAGENT_TEST_IMAGE troca a imagem;
 // ZAGENT_TEST_REQUIRE_DOCKER=1 (CI) faz faltar a imagem virar falha, não pulo.
 import assert from 'node:assert/strict';
-import { execFileSync, execSync, type ChildProcess } from 'node:child_process';
+import { execFileSync, execSync, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer as netServer } from 'node:net';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { claude } from '../../src/core/backends/claude';
 import type { AgentBackend, ExecutionTarget, Launch } from '../../src/core/backends/types';
 import { SwitchTarget } from '../../src/core/exec/switch';
-import { ContainerTarget, ContainerUnavailable, DIST, IN, OUT, WORK, importBundle, planRun } from '../../src/core/exec/container';
+import { ContainerTarget, ContainerUnavailable, DIST, HOME_VOLUME, IN, OUT, OWNER, WORK, importBundle, listLeftovers, planRun, removeLeftovers } from '../../src/core/exec/container';
 import { TerminalTarget } from '../../src/core/exec/terminal';
 import { startMcpHost, type McpProject } from '../../src/core/mcp/server';
 import { Orchestrator } from '../../src/core/orchestrator/orchestrator';
@@ -310,5 +310,43 @@ test('isolamento: Terminal alcança token e socket do hub; Container não alcan�
     ctl.close();
     if (hasTmux) execFileSync('tmux', ['-S', tmuxSock, 'kill-server'], { stdio: 'ignore' });
     rmSync(zhome, { recursive: true, force: true });
+  }
+});
+
+test('órfãos: some o container de dono morto; o de dono vivo e o sem dono ficam (sem --yes)', { skip: !posix || (!hasImage() && process.env.ZAGENT_TEST_REQUIRE_DOCKER !== '1'), timeout: 120000 }, async () => {
+  const bin = process.env.ZAGENT_CONTAINER_RUNTIME === 'podman' ? 'podman' : 'docker';
+  const dead = execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+  const tag = Math.random().toString(36).slice(2, 8);
+  const mk = (n: string, owner?: string) =>
+    execFileSync(bin, ['run', '-d', '--name', `zt-${n}-${tag}`, '--label', 'zagent=1', ...(owner ? ['--label', `zagent.owner=${owner}`] : []), IMAGE, 'sleep', '300'], { stdio: 'ignore' });
+  const vol = `${HOME_VOLUME}teste${tag}`;
+  try {
+    mk('morto', `${hostname()}:${dead}`);
+    mk('vivo', OWNER);
+    mk('semdono');
+    execFileSync(bin, ['volume', 'create', '--label', 'zagent=1', vol], { stdio: 'ignore' });
+    const l = await listLeftovers(bin);
+    const names = l.orphans.map((o) => o.name);
+    assert.ok(names.includes(`zt-morto-${tag}`));
+    assert.ok(names.includes(`zt-semdono-${tag}`));
+    assert.ok(!names.includes(`zt-vivo-${tag}`));
+    assert.ok(l.live >= 1);
+    assert.ok(l.volumes.includes(vol));
+    // Como na abertura do hub: só os de dono morto, sem volumes.
+    // Só os deste teste (nada de mexer em containers de verdade da máquina).
+    const mine = (x: typeof l) => ({ ...x, orphans: x.orphans.filter((o) => o.name.endsWith(tag)), volumes: x.volumes.filter((v) => v === vol) });
+    const r = await removeLeftovers(mine(l), bin, { unowned: false, volumes: false });
+    assert.ok(r.removed.includes(`zt-morto-${tag}`));
+    const left = execFileSync(bin, ['ps', '-a', '--filter', `name=${tag}`, '--format', '{{.Names}}'], { encoding: 'utf8' });
+    assert.doesNotMatch(left, /zt-morto/);
+    assert.match(left, /zt-vivo/);
+    assert.match(left, /zt-semdono/);
+    // Como no `zagent containers --yes --volumes`: os sem dono e os volumes sem uso também.
+    const r2 = await removeLeftovers(mine(await listLeftovers(bin)), bin, { unowned: true, volumes: true });
+    assert.ok(r2.removed.includes(`zt-semdono-${tag}`));
+    assert.ok(r2.removed.includes(vol));
+  } finally {
+    for (const n of ['morto', 'vivo', 'semdono']) spawnSync(bin, ['rm', '-f', `zt-${n}-${tag}`], { stdio: 'ignore' });
+    spawnSync(bin, ['volume', 'rm', vol], { stdio: 'ignore' });
   }
 });
