@@ -1,7 +1,7 @@
 // Contratos entre o orquestrador, as CLIs de agentes (backends) e o lugar onde elas rodam (terminal ou container).
 //
 // Congelados no fim da fase 1: o Claude Code, o OpenCode e os próximos agentes implementam AgentBackend;
-// o terminal (e, na fase 2, o container) implementa ExecutionTarget. Mudanças aqui passam pelo Programador A.
+// o terminal (src/core/exec/terminal.ts) e o container (src/core/exec/container.ts, v0.3) implementam ExecutionTarget. Mudanças aqui passam pelo Programador A.
 import type { ChildProcess } from 'node:child_process';
 
 /** O agente como os backends e os alvos de execução o enxergam. */
@@ -62,6 +62,11 @@ export interface Launch {
   stdin?: string;
   /** Arquivos que o alvo grava antes de lançar e apaga quando o agente termina. */
   files: LaunchFile[];
+  /**
+   * Variáveis do host repassadas só pelo nome (login da CLI: as `authEnv` do backend). O terminal herda o
+   * ambiente inteiro e ignora isto; o container recebe só estas.
+   */
+  passEnv?: string[];
 }
 
 /** Tudo que o backend precisa para montar um agente paralelo. */

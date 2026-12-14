@@ -8,6 +8,7 @@ import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { backend as registry } from '../backends/registry';
 import type { AgentBackend, AgentRef, ExecutionTarget, GuardHook, NEvent, Workspace, WorkerCtx } from '../backends/types';
+import { ContainerUnavailable } from '../exec/container';
 import { TerminalTarget } from '../exec/terminal';
 import type { AgentEvent, AgentSnapshot, AgentStatus, BoardMessage, FeedItem, IntegrationResult, Settings, WorkerPermission } from '../types';
 import { fingerprint, type ProcRef } from '../util/orphan';
@@ -73,6 +74,7 @@ const settled = (rt: { snap: { status: AgentStatus }; settled?: boolean }) => TE
 
 /** Motivo de não ter criado o worktree, com a saída mais comum explicada. */
 function worktreeError(e: unknown): string {
+  if (e instanceof ContainerUnavailable) return e.message;
   const msg = String((e as Error)?.message ?? e);
   const why = /unknown revision|ambiguous argument 'HEAD'|does not have any commits|invalid reference/i.test(msg)
     ? 'o repositório ainda não tem nenhum commit (faça o primeiro commit e tente de novo)'
@@ -668,7 +670,7 @@ export class Orchestrator {
       // Modelo do card até a CLI informar o real (o OpenCode não informa): o pedido, ou o padrão da CLI.
       const m = launch.args.indexOf('--model');
       rt.snap.model ??= m >= 0 ? launch.args[m + 1] : `padrão do ${backend.label}`;
-      proc = this.target.launch(launch, this.workspace(rt), ref);
+      proc = this.target.launch({ ...launch, passEnv: backend.authEnv }, this.workspace(rt), ref);
     } catch (e) {
       void this.finish(rt, 'failed', `Não consegui iniciar o ${rt.snap.backend}: ${(e as Error).message}`);
       return;

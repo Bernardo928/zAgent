@@ -4,6 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import type { AgentBackend, AgentRef, ExecutionTarget, GuardHook, McpEndpoint, Workspace } from '../backends/types';
+import { ContainerTarget } from '../exec/container';
 import { startMcpHost, type McpHost, type McpOptions } from '../mcp/server';
 import { loadSettings, saveSettings, zagentHome } from '../settings/store';
 import { AGENT_IDS, type AgentId, type ZSettings } from '../settings/schema';
@@ -50,6 +51,8 @@ export class Hub implements HubApi {
   private listeners = new Set<(ev: HubEvent) => void>();
   private cfg: { settings: ZSettings; warnings: string[] };
   private mcpHost?: McpHost;
+  /** Alvo dos paralelos escolhido na abertura (workers.target): vale até reabrir o zAgent. */
+  private target?: ExecutionTarget;
   private running = 0;
   private rr = 0;
   private offApprovals?: () => void;
@@ -66,6 +69,13 @@ export class Hub implements HubApi {
     secureDir(this.runDir);
     const log = this.opts.log ?? ((m: string) => process.stderr.write(m + '\n'));
     this.mcpHost = await startMcpHost((id) => (id ? this.projectsById.get(id)?.mcp : undefined), log);
+    const w = this.cfg.settings.workers;
+    if (this.opts.target) this.target = this.opts.target;
+    else if (w.target === 'container') {
+      const host = this.mcpHost;
+      // Sem Docker o agente falha com o motivo no card; nunca volta sozinho para o modo Terminal.
+      this.target = new ContainerTarget({ base: join(this.home, 'containers'), image: w.image, mcp: { port: () => host.port, listen: (h) => host.listen(h) } });
+    }
     this.offApprovals = this.opts.approvals?.onChange(() => {
       this.emit({ t: 'approvals', pending: this.opts.approvals!.pending(), reviewing: this.opts.approvals!.reviewing?.() ?? [] });
       this.emitProjects();
@@ -185,7 +195,7 @@ export class Hub implements HubApi {
       emit: (ev) => this.emit({ t: 'agent', projectId: id, agent: ev.agent, feed: ev.feed }),
       gate: this.gate,
       backend: this.opts.backend,
-      target: this.opts.target,
+      target: this.target,
       guardHook: this.opts.guardHook && ((agent, ws) => this.opts.guardHook!(id, agent, ws)),
       mcp: { agentTools: this.opts.agentTools, log: this.opts.log },
     });

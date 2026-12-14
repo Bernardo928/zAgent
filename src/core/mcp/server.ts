@@ -1,5 +1,6 @@
 // Servidor MCP local que o Claude principal usa para abrir e acompanhar agentes paralelos.
-// Escuta só em 127.0.0.1 e exige um token aleatório gerado a cada execução do app.
+// Escuta em 127.0.0.1 (no modo Container, também no gateway da rede do container, só para as rotas dos
+// agentes) e exige um token aleatório gerado a cada execução do app.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -324,25 +325,44 @@ export interface McpProject {
 
 export interface McpHost {
   port: number;
+  /**
+   * Modo Container: aceita também `host` (o gateway da rede do container, ou host.docker.internal).
+   * Por ele só passam as rotas /agent/<id> (token de um agente: quadro e `aprovar`), nunca /mcp nem /control.
+   * Um IP abre outro listener na mesma porta; um nome só passa a ser aceito no cabeçalho Host.
+   */
+  listen(host: string): Promise<void>;
   close(): void;
 }
 
 /**
- * Host HTTP do MCP (só 127.0.0.1). `lookup(null)` = rotas sem prefixo (/mcp, /agent/<id>, /control/shutdown);
+ * Host HTTP do MCP (127.0.0.1; no modo Container, também o gateway da rede do container, só para agentes). `lookup(null)` = rotas sem prefixo (/mcp, /agent/<id>, /control/shutdown);
  * `lookup(<id>)` = rotas do projeto /p/<id>/… (hub com vários projetos, cada um com token próprio).
  */
 export async function startMcpHost(lookup: (projectId: string | null) => McpProject | undefined, log: (msg: string) => void): Promise<McpHost> {
   let port = 0;
+  /** Endereços vistos de dentro dos containers: só rotas de agente. */
+  const agentOnly = new Set<string>();
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    // Contra DNS rebinding (exigido pela especificação do MCP): só aceita o próprio endereço local.
+    // Contra DNS rebinding (exigido pela especificação do MCP): só aceita o próprio endereço local
+    // (e, no modo Container, o endereço do host visto do container, só para as rotas de agente).
     const local = [`127.0.0.1:${port}`, `localhost:${port}`];
+    const fromContainer = [...agentOnly].map((h) => `${h}:${port}`);
+    const host = req.headers.host ?? '';
     const origin = req.headers.origin;
-    if (!local.includes(req.headers.host ?? '') || (origin !== undefined && !local.some((h) => origin === `http://${h}`))) {
+    // Chegou por um listener que não é o loopback (o do gateway): é de container, valha o Host que vier.
+    const onLoopback = /^(::ffff:)?127\./.test(req.socket.localAddress ?? '');
+    const viaContainer = !onLoopback || fromContainer.includes(host);
+    const allowed = viaContainer ? fromContainer : local;
+    if (!allowed.includes(host) || (origin !== undefined && !allowed.some((h) => origin === `http://${h}`))) {
       res.writeHead(403).end('forbidden');
       return;
     }
     let url = req.url ?? '';
+    if (viaContainer && !/^(\/p\/[a-z0-9-]{1,64})?\/agent\//.test(url)) {
+      res.writeHead(403).end('forbidden');
+      return;
+    }
     const pm = /^\/p\/([a-z0-9-]{1,64})(\/.*)$/.exec(url);
     const project = lookup(pm ? pm[1] : null);
     if (!project) {
@@ -427,7 +447,35 @@ export async function startMcpHost(lookup: (projectId: string | null) => McpProj
 
   await new Promise<void>((r) => http.listen(Number(process.env.ZAGENT_MCP_PORT) || 0, '127.0.0.1', r));
   port = (http.address() as AddressInfo).port;
-  return { port, close: () => http.close() };
+  const extra = new Map<string, Promise<void>>();
+  const extraServers: Server[] = [];
+  const listen = (host: string): Promise<void> => {
+    agentOnly.add(host);
+    if (!/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.startsWith('127.')) return Promise.resolve();
+    let p = extra.get(host);
+    if (!p) {
+      const s2 = createServer(http.listeners('request')[0] as Parameters<typeof createServer>[0]);
+      s2.requestTimeout = 0;
+      s2.headersTimeout = 0;
+      s2.timeout = 0;
+      extraServers.push(s2);
+      p = new Promise<void>((res, rej) => {
+        s2.once('error', rej);
+        s2.listen(port, host, () => res());
+      });
+      p.catch(() => extra.delete(host));
+      extra.set(host, p);
+    }
+    return p;
+  };
+  return {
+    port,
+    listen,
+    close: () => {
+      http.close();
+      for (const s2 of extraServers) s2.close();
+    },
+  };
 }
 
 /** Um projeto só (desktop e monitor sem hub): rotas sem prefixo. */

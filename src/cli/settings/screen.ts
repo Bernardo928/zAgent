@@ -104,8 +104,19 @@ const SECTIONS: Array<{ name: string; desc: string; fields: () => Field[]; foot?
         options: () => [{ v: 'guarded', label: 'com guarda' }, { v: 'none', label: 'nenhum' }],
         note: (s) => (s.workers.commands === 'none' ? 'Os paralelos não rodam comandos.' : 'Ou ‹ nenhum ›: os paralelos não rodam comandos.'),
       },
+      {
+        kind: 'select', label: 'Onde os paralelos rodam',
+        get: (s) => s.workers.target,
+        set: (s, v) => void (s.workers.target = v as 'terminal' | 'container'),
+        options: () => [{ v: 'terminal', label: 'terminal' }, { v: 'container', label: 'container' }],
+        note: (s) => (s.workers.target === 'container'
+          ? 'Docker/Podman e a imagem do sandbox/ são obrigatórios. Vale ao reabrir o zAgent.'
+          : 'Ou ‹ container ›: isolado do que é seu (precisa de Docker; não roda no Termux).'),
+      },
     ],
-    foot: () => ['A guarda evita acidentes. Não protege contra um agente mal-intencionado.'],
+    foot: (app) => (app.settings?.workers.target === 'container'
+      ? ['A guarda evita acidentes. O container é a barreira contra um agente mal-intencionado.']
+      : ['A guarda evita acidentes. Não protege contra um agente mal-intencionado.']),
   },
   {
     name: 'Limite', desc: 'agentes ao mesmo tempo',

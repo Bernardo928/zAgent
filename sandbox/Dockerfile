@@ -63,7 +63,11 @@ RUN set -eu; \
     userdel --remove node; \
     groupadd --non-unique --gid "$USER_GID" zagent; \
     useradd --non-unique --uid "$USER_UID" --gid zagent \
-      --create-home --home-dir /home/zagent --shell /bin/bash zagent
+      --create-home --home-dir /home/zagent --shell /bin/bash zagent; \
+    install -d -o zagent -g zagent -m 0700 /work
+
+# /work: o clone do projeto no modo Container do zAgent (volume anônimo por agente, herda este dono).
+# O zAgent monta só /zagent/in (só leitura), /zagent/out e o volume do $HOME; nada do seu $HOME.
 
 # As CLIs guardam config e login em $HOME: monte um volume aqui para persistir.
 # O Claude Code não tenta se atualizar: /usr/local é do root e a versão é a do build.

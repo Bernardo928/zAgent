@@ -31,6 +31,13 @@ export const SettingsSchema = z.object({
     /** Soma de todos os projetos abertos: 1 a 12. */
     maxConcurrent: z.number().int().min(1).max(12),
     isolate: z.boolean(),
+    /**
+     * Onde os paralelos rodam: no terminal (processo seu) ou num container sem acesso ao que é seu
+     * (docs/plano-container.md). Container precisa de Docker/Podman; sem eles o agente não roda.
+     */
+    target: z.enum(['terminal', 'container']),
+    /** Imagem do modo Container (sandbox/Dockerfile). */
+    image: z.string().min(1).max(200).regex(/^[a-z0-9][a-z0-9._/:@-]*$/),
   }),
   ui: z.object({
     theme: z.string().max(40).regex(/^[a-z0-9-]+$/),
@@ -47,7 +54,7 @@ export const DEFAULT_SETTINGS: ZSettings = {
   version: 2,
   agents: { enabled: ['claude', 'opencode'], defaultMain: 'claude', defaultWorker: 'same', models: {} },
   guard: { policy: 'review', reviewer: { agent: 'claude', model: 'haiku', timeoutSec: 60 }, approvalTimeoutSec: 600 },
-  workers: { commands: 'guarded', maxConcurrent: 4, isolate: true },
+  workers: { commands: 'guarded', maxConcurrent: 4, isolate: true, target: 'terminal', image: 'zagent-sandbox' },
   ui: { theme: 'portal', intro: true, layout: 'auto', terminalPane: true },
   projects: { recent: [] },
 };

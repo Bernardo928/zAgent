@@ -42,6 +42,31 @@ jobs:
         env:
           ZAGENT_E2E_STRICT: '1'
 
+  # Modo Container (v0.3): monta a imagem do sandbox/ sem as CLIs e roda o teste de isolamento com
+  # Docker de verdade (o agente falso não pode ler o token do hub, nem o socket de controle, nem o tmux).
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: tmux
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - run: npm ci
+      - run: npm run build
+      - name: imagem zagent-sandbox (sem as CLIs)
+        run: >
+          docker build -t zagent-sandbox
+          --build-arg USER_UID="$(id -u)" --build-arg USER_GID="$(id -g)"
+          --build-arg SKIP_CLAUDE=1 --build-arg SKIP_OPENCODE=1 --build-arg SKIP_CODEX=1 --build-arg SKIP_GEMINI=1
+          sandbox
+      - run: npm test -- container
+        env:
+          ZAGENT_TEST_REQUIRE_DOCKER: '1'
+
   audit:
     runs-on: ubuntu-latest
     steps:
