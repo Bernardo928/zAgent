@@ -17,6 +17,10 @@ const MAX_BODY = 1024 * 1024;
 export interface McpHandle {
   url: string;
   token: string;
+  /** Porta do host MCP (a mesma no loopback e no gateway do container). */
+  port: number;
+  /** Abre as rotas /agent/<id> para a rede do container (ver McpHost.listen). */
+  listen(host: string): Promise<void>;
   close(): void;
 }
 
@@ -486,5 +490,5 @@ export async function startMcpServer(orch: Orchestrator, opts: McpOptions = {}):
   const host = await startMcpHost((id) => (id === null ? project : undefined), log);
   const url = `http://127.0.0.1:${host.port}/mcp`;
   orch.setMcpBase(url);
-  return { url, token, close: host.close };
+  return { url, token, port: host.port, listen: host.listen, close: host.close };
 }

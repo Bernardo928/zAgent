@@ -286,7 +286,9 @@ export class ContainerTarget implements ExecutionTarget {
 
   async prepare(agent: AgentRef, project: string): Promise<Workspace | null> {
     const info = this.check();
-    if (info.listen && this.o.mcp) {
+    // Um IP abre o listener no gateway; um nome (host.docker.internal, host.containers.internal) só
+    // passa a ser aceito no cabeçalho Host, e só nas rotas /agent/<id>.
+    if (this.o.mcp) {
       await this.o.mcp.listen(info.host).catch((e) => {
         throw new ContainerUnavailable(`Não consegui abrir o zAgent para a rede do container (${info.host}): ${(e as Error).message}. O agente não rodou.`);
       });
@@ -298,7 +300,7 @@ export class ContainerTarget implements ExecutionTarget {
 
   launch(launch: Launch, ws: Workspace, agent: AgentRef): ChildProcess {
     const info = this.check();
-    if (info.listen && this.o.mcp) void this.o.mcp.listen(info.host).catch(() => {});
+    if (this.o.mcp) void this.o.mcp.listen(info.host).catch(() => {});
     if (!ws.isolated && insideGit(ws.cwd)) {
       // Montar o checkout (com o .git) deixaria o agente plantar um hook que roda na sua máquina.
       throw new ContainerUnavailable('No modo Container o agente precisa do worktree isolado (configuração "isolar" ligada).');

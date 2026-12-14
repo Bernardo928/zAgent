@@ -151,6 +151,18 @@
           <label>Máximo em paralelo<input type="number" name="maxConcurrent" min="1" max="12" /></label>
         </div>
 
+        <label
+          >Onde os paralelos rodam
+          <select name="workerTarget">
+            <option value="terminal">Terminal (direto na sua máquina)</option>
+            <option value="container">Container (Docker, isolado)</option>
+          </select>
+          <small
+            >No Container o agente não enxerga sua pasta pessoal nem os tokens do zAgent. Precisa do Docker e da imagem
+            zagent-sandbox (docs/modo-container.md). Vale para os próximos agentes.</small
+          >
+        </label>
+
         <label class="check">
           <input type="checkbox" name="isolate" />
           <span

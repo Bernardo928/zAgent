@@ -13,6 +13,7 @@ const api = {
     get: () => ipcRenderer.invoke('settings:get'),
     set: (patch: unknown) => ipcRenderer.invoke('settings:set', patch),
     pickWorkspace: () => ipcRenderer.invoke('workspace:pick'),
+    checkContainer: (): Promise<string | null> => ipcRenderer.invoke('container:check'),
   },
   pty: {
     start: (cols: number, rows: number) => ipcRenderer.send('pty:start', cols, rows),

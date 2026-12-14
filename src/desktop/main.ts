@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import * as pty from 'node-pty';
 import { z } from 'zod';
 import { claudeAvailable, claudeBin, ptyCommand } from '../core/backends/resolveBin';
+import { ContainerTarget } from '../core/exec/container';
+import { SwitchTarget } from '../core/exec/switch';
+import { TerminalTarget } from '../core/exec/terminal';
 import { startMcpServer, type McpHandle } from '../core/mcp/server';
 import { Orchestrator } from '../core/orchestrator/orchestrator';
 import { isActive, type Settings } from '../core/types';
@@ -27,6 +30,8 @@ const DEFAULTS: Settings = {
 };
 let settings: Settings = { ...DEFAULTS };
 
+const IMAGE_RE = /^[a-z0-9][a-z0-9._/:@-]*$/;
+
 /** O que a interface pode mudar. A pasta do projeto só muda pelo diálogo do sistema (workspace:pick). */
 const SettingsPatch = z
   .strictObject({
@@ -35,6 +40,8 @@ const SettingsPatch = z
     workerAgent: z.enum(['claude', 'opencode']),
     maxConcurrent: z.number().int().min(1).max(12),
     isolate: z.boolean(),
+    workerTarget: z.enum(['terminal', 'container']),
+    workerImage: z.string().regex(IMAGE_RE).max(200),
   })
   .partial();
 
@@ -46,6 +53,28 @@ function loadSettings(): void {
   }
   if (process.env.ZAGENT_WORKSPACE) settings.workspace = process.env.ZAGENT_WORKSPACE;
   if (!existsSync(settings.workspace)) settings.workspace = homedir();
+  // Arquivo editado à mão: valor estranho volta ao padrão (nunca liga o Container sem querer).
+  if (settings.workerTarget !== 'container') settings.workerTarget = 'terminal';
+  if (typeof settings.workerImage !== 'string' || !IMAGE_RE.test(settings.workerImage) || settings.workerImage.length > 200) delete settings.workerImage;
+}
+
+// Modo Container: criado só quando escolhido. A imagem vale a partir do próximo alvo criado.
+let container: ContainerTarget | null = null;
+let containerImage = '';
+function containerTarget(): ContainerTarget {
+  const image = settings.workerImage || 'zagent-sandbox';
+  if (!container || containerImage !== image) {
+    containerImage = image;
+    container = new ContainerTarget({
+      base: join(app.getPath('userData'), 'containers'),
+      image,
+      mcp: {
+        port: () => mcp?.port,
+        listen: (h) => (mcp ? mcp.listen(h) : Promise.reject(new Error('o servidor MCP ainda não abriu'))),
+      },
+    });
+  }
+  return container;
 }
 
 function saveSettings(): void {
@@ -165,6 +194,15 @@ function registerIpc(): void {
     mcpUrl: mcp?.url,
   }));
   ipcMain.handle('settings:get', () => settings);
+  // Confere Docker e imagem para o modo Container. null = tudo certo; senão, o motivo.
+  ipcMain.handle('container:check', () => {
+    try {
+      containerTarget().check();
+      return null;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  });
   ipcMain.handle('settings:set', async (_e, raw: unknown) => {
     const patch = SettingsPatch.parse(raw);
     // "full" deixa os agentes rodarem qualquer comando sem checagem: só liga com a confirmação daqui,
@@ -223,7 +261,13 @@ app.whenReady().then(async () => {
     (ev) => send('agents:event', ev),
     join(app.getPath('userData'), 'run'),
     // Sem a guarda no desktop: o modo padrão mantém o bloqueio fixo de comandos (DENY_RULES).
-    { denylistWithoutHook: true },
+    {
+      denylistWithoutHook: true,
+      // Terminal ou Container, pela configuração na hora de abrir cada agente.
+      target: new SwitchTarget({ terminal: new TerminalTarget(), container: containerTarget }, () =>
+        settings.workerTarget === 'container' ? 'container' : 'terminal',
+      ),
+    },
   );
   mcp = await startMcpServer(orch);
   // A interface não pede câmera, microfone, notificações etc.; só copiar texto (botão de merge).

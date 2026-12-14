@@ -168,6 +168,8 @@ export interface Workspace {
 /** Onde os agentes paralelos rodam: no terminal (processo local) ou num container. */
 export interface ExecutionTarget {
   readonly kind: 'terminal' | 'container';
+  /** Onde este agente roda (um alvo que escolhe por agente, como o do app desktop). Padrão: `kind`. */
+  kindOf?(agent: AgentRef): 'terminal' | 'container';
   /**
    * Cria a pasta isolada do agente. null = o projeto não é um repositório git (o agente roda nele mesmo).
    * Num repositório git, lança erro se não conseguir: nunca roda no seu checkout.

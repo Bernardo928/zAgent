@@ -61,7 +61,7 @@ function toast(text: string, status?: AgentSnapshot['status']) {
   el.className = `toast ${status ? 's-' + status : ''}`;
   el.innerHTML = `${status ? '<span class="dot"></span>' : ''}<span>${esc(text)}</span>`;
   $('toasts').appendChild(el);
-  setTimeout(() => el.remove(), 4500);
+  setTimeout(() => el.remove(), text.length > 120 ? 10000 : 4500);
 }
 
 // ------------------------------------------------------------------ terminal principal
@@ -440,6 +440,7 @@ $('open-settings').addEventListener('click', () => {
   (setForm.elements.namedItem('workerAgent') as HTMLSelectElement).value = settings.workerAgent ?? 'claude';
   (setForm.elements.namedItem('maxConcurrent') as HTMLInputElement).value = String(settings.maxConcurrent);
   (setForm.elements.namedItem('isolate') as HTMLInputElement).checked = settings.isolate;
+  (setForm.elements.namedItem('workerTarget') as HTMLSelectElement).value = settings.workerTarget ?? 'terminal';
   setForm.querySelectorAll<HTMLInputElement>('[name=workerPermission]').forEach((r) => (r.checked = r.value === settings.workerPermission));
   setDlg.showModal();
 });
@@ -452,8 +453,14 @@ setDlg.addEventListener('close', async () => {
     workerAgent: f.get('workerAgent') === 'opencode' ? 'opencode' : 'claude',
     maxConcurrent: Math.min(12, Math.max(1, Number(f.get('maxConcurrent')) || 4)),
     isolate: f.get('isolate') === 'on',
+    workerTarget: f.get('workerTarget') === 'container' ? 'container' : 'terminal',
   });
   toast('Configurações salvas. Valem para os próximos agentes.');
+  if (settings.workerTarget === 'container') {
+    const why = await api.settings.checkContainer();
+    if (why) toast(why);
+    else if (!settings.isolate) toast('No modo Container, ligue "Worktree por agente": sem ele o agente não roda num repositório git.');
+  }
 });
 
 function showWorkspace() {

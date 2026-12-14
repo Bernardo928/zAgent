@@ -12,7 +12,8 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { claude } from '../../src/core/backends/claude';
-import type { AgentBackend, Launch } from '../../src/core/backends/types';
+import type { AgentBackend, ExecutionTarget, Launch } from '../../src/core/backends/types';
+import { SwitchTarget } from '../../src/core/exec/switch';
 import { ContainerTarget, ContainerUnavailable, DIST, IN, OUT, WORK, importBundle, planRun } from '../../src/core/exec/container';
 import { TerminalTarget } from '../../src/core/exec/terminal';
 import { startMcpHost, type McpProject } from '../../src/core/mcp/server';
@@ -225,7 +226,7 @@ s.on('connect', () => { s.destroy(); go(true); });
 s.on('error', () => go(false));
 `;
 
-async function runProbe(target: TerminalTarget | ContainerTarget, repo: string, env: Record<string, string>, name: string) {
+async function runProbe(target: ExecutionTarget, repo: string, env: Record<string, string>, name: string) {
   const agent = { id: name, name };
   const ws = await target.prepare(agent, repo);
   assert.ok(ws, 'sem worktree');
@@ -279,7 +280,9 @@ test('isolamento: Terminal alcança token e socket do hub; Container não alcan�
       base: join(zhome, 'containers'), image: IMAGE,
       mcp: { port: () => host.port, listen: (h) => host.listen(h) },
     });
-    const c = await runProbe(ct, repo, { ...probeEnv, P_MCP: `http://127.0.0.1:${host.port}`, P_GIT: '1' }, 'cont1');
+    // Pelo alvo do app desktop (SwitchTarget no modo Container): mesmo caminho até o container.
+    const viaDesktop = new SwitchTarget({ terminal: new TerminalTarget(), container: () => ct }, () => 'container');
+    const c = await runProbe(viaDesktop, repo, { ...probeEnv, P_MCP: `http://127.0.0.1:${host.port}`, P_GIT: '1' }, 'cont1');
     assert.equal(c.r.token, false, 'leu o token do hub');
     assert.equal(c.r.sock, false, 'conectou no socket de controle');
     assert.equal(c.r.tmux, false, 'falou com o tmux');

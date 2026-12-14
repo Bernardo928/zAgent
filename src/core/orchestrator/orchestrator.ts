@@ -662,7 +662,7 @@ export class Orchestrator {
         model: cfg.workerModel || undefined,
         systemPrompt: WORKER_PROMPT,
         commands,
-        exec: this.target.kind,
+        exec: this.target.kindOf?.(ref) ?? this.target.kind,
         mcp: this.workerMcp(rt) ?? undefined,
         guardHook,
         runDir: this.settingsDir,

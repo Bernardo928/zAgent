@@ -98,6 +98,10 @@ export interface Settings {
   isolate: boolean;
   /** CLI dos agentes paralelos (padrão: claude). */
   workerAgent?: WorkerAgent;
+  /** Onde os paralelos rodam (app desktop). Padrão: terminal. */
+  workerTarget?: 'terminal' | 'container';
+  /** Imagem do modo Container (sandbox/Dockerfile). Padrão: zagent-sandbox. */
+  workerImage?: string;
 }
 
 export interface AgentEvent {
