@@ -80,7 +80,7 @@ function report(a: AgentSnapshot, full: boolean): string {
 const text = (t: string) => ({ content: [{ type: 'text' as const, text: t }] });
 
 function buildServer(orch: Orchestrator): McpServer {
-  const server = new McpServer({ name: 'zagent', version: '0.3.0' });
+  const server = new McpServer({ name: 'zagent', version: '0.3.1' });
 
   server.registerTool(
     'spawn_agents',
@@ -276,7 +276,7 @@ function buildServer(orch: Orchestrator): McpServer {
 
 /** Servidor restrito de cada agente paralelo: só o quadro de mensagens, com a identidade dele. */
 function buildAgentServer(orch: Orchestrator, name: string): McpServer {
-  const server = new McpServer({ name: 'zagent', version: '0.3.0' });
+  const server = new McpServer({ name: 'zagent', version: '0.3.1' });
   const others = () =>
     orch
       .list()

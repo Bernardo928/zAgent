@@ -177,7 +177,7 @@ rodam como você, na sua máquina. Exemplos do que ela não pega:
   monitor) e aprovar os próprios comandos. Só o modo **Container** (v0.3) fecha essa brecha, porque
   tira dos agentes o acesso a `~/.zagent/run`, ao tmux e ao hub. Ele não roda no Termux: lá, a proteção
   que vale é pôr os comandos dos paralelos em nenhum (Configurações › Comandos). Sem shell, o agente
-  não roda código próprio, mas também não roda testes. Veja [docs/plano-container.md](docs/plano-container.md).
+  não roda código próprio, mas também não roda testes. Veja [docs/modo-container.md](docs/modo-container.md).
 - Na política `Sim automático`, a guarda decide pela pasta que o agente diz estar, não pela pasta
   real depois de um `cd`; nos testes nenhum caso real escapou, mas a garantia é só dos testes.
 - O histórico `.zagent/state` de um repositório clonado não é confiável: o zAgent só usa registros que
@@ -215,14 +215,18 @@ export default [{ ignores: ['.zagent/**'] } /* , ...o resto */];
 // .eslintignore (config antiga): uma linha com  .zagent/
 ```
 
-## Fica para a v0.3
+## Modo Container (v0.3)
 
-- Modo **Container** (agentes isolados num container, com rede e login controlados). Plano em
-  [docs/plano-container.md](docs/plano-container.md).
+Opcional: os agentes paralelos rodam num container Docker ou Podman, sem acesso ao token do hub, ao
+tmux nem à sua pasta pessoal. Também no app desktop. A rede pode ficar só com a API do modelo (Docker
+Engine no Linux). Como ligar, a rede e os limites: [docs/modo-container.md](docs/modo-container.md).
+
+## Ainda não feito
+
 - Agentes **Codex CLI**, **Gemini CLI**, **Cursor CLI** e um agente **personalizado**.
 
-O **app desktop** (Electron, `npm start`) está congelado na v0.1: continua funcionando, mas não ganha as
-novidades da v0.2.
+O **app desktop** (Electron, `npm start`) não ganhou as novidades da v0.2 (abas, fila de aprovações,
+coordenação). Da v0.3, ganhou o modo Container.
 
 ## Testes
 
