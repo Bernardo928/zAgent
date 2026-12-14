@@ -226,11 +226,11 @@ s.on('connect', () => { s.destroy(); go(true); });
 s.on('error', () => go(false));
 `;
 
-async function runProbe(target: ExecutionTarget, repo: string, env: Record<string, string>, name: string) {
+async function runProbe(target: ExecutionTarget, repo: string, env: Record<string, string>, name: string, script = PROBE) {
   const agent = { id: name, name };
   const ws = await target.prepare(agent, repo);
   assert.ok(ws, 'sem worktree');
-  const proc: ChildProcess = target.launch({ bin: process.execPath, args: ['-e', PROBE], env, files: [] }, ws!, agent);
+  const proc: ChildProcess = target.launch({ bin: process.execPath, args: ['-e', script], env, files: [] }, ws!, agent);
   let out = '';
   let err = '';
   proc.stdout!.on('data', (c) => (out += c));
@@ -348,5 +348,102 @@ test('órfãos: some o container de dono morto; o de dono vivo e o sem dono fica
   } finally {
     for (const n of ['morto', 'vivo', 'semdono']) spawnSync(bin, ['rm', '-f', `zt-${n}-${tag}`], { stdio: 'ignore' });
     spawnSync(bin, ['volume', 'rm', vol], { stdio: 'ignore' });
+  }
+});
+
+test('planRun com a rede só da API: rede interna, proxy no ambiente, nunca a rede do host', () => {
+  const plan = planRun({
+    launch: { bin: 'claude', args: [], env: {}, files: [] },
+    ws: { cwd: '/p/w', branch: 'b', baseRef: 'x', isolated: true },
+    agent: { id: 'a', name: 'a' }, name: 'n', dir: '/tmp/d', image: 'img', runtime: 'docker', user: '1000:1000',
+    info: { host: '172.30.0.1', listen: true }, mcpPort: 5000,
+    egress: { network: 'zagent-egress', proxy: 'http://172.30.0.1:4000', gateway: '172.30.0.1' },
+  });
+  const i = plan.args.indexOf('--network');
+  assert.equal(plan.args[i + 1], 'zagent-egress');
+  assert.ok(!plan.args.includes('host'));
+  assert.equal(plan.env.HTTPS_PROXY, 'http://172.30.0.1:4000');
+  assert.equal(plan.env.http_proxy, 'http://172.30.0.1:4000');
+  assert.match(plan.env.NO_PROXY, /^172\.30\.0\.1,/);
+  // Os valores vão pelo ambiente do processo docker; no comando, só os nomes.
+  assert.ok(!plan.args.some((a) => a.includes('4000')));
+});
+
+const NET_PROBE = `
+const net = require('net');
+const r = {};
+const tryConnect = (host, port) => new Promise((res) => {
+  const s = net.connect({ host, port, timeout: 4000 }, () => { s.destroy(); res('open'); });
+  s.on('error', (e) => res(e.code || 'erro'));
+  s.on('timeout', () => { s.destroy(); res('timeout'); });
+});
+const viaProxy = (target, payload) => new Promise((res) => {
+  const u = new URL(process.env.HTTPS_PROXY);
+  const s = net.connect(Number(u.port), u.hostname);
+  let buf = '';
+  s.on('data', (c) => {
+    buf += c;
+    if (buf.startsWith('HTTP/1.1 200') && buf.includes('\\r\\n\\r\\n') && payload) { s.write(payload); payload = ''; return; }
+    if (buf.includes('\\r\\n\\r\\n') && (!buf.startsWith('HTTP/1.1 200') || buf.split('\\r\\n\\r\\n')[1] || payload === null)) { s.destroy(); res(buf); }
+  });
+  s.on('error', (e) => res('erro ' + e.code));
+  setTimeout(() => { s.destroy(); res('timeout ' + buf); }, 15000);
+  s.write('CONNECT ' + target + ' HTTP/1.1\\r\\nHost: ' + target + '\\r\\n\\r\\n');
+});
+(async () => {
+  r.proxy = !!process.env.HTTPS_PROXY;
+  r.direct = await tryConnect('1.1.1.1', 443);
+  r.allowed = await viaProxy(process.env.P_ALLOWED, 'oi');
+  r.denied = (await viaProxy(process.env.P_DENIED, 'oi')).split('\\r\\n')[0];
+  if (process.env.P_INTERNET) r.api = (await viaProxy('api.anthropic.com:443', null)).split('\\r\\n')[0];
+  try {
+    r.mcpAgent = (await fetch(process.env.P_MCP + '/agent/zz', { method: 'POST', body: '{}' })).status;
+  } catch (e) { r.mcpErr = String(e); }
+  console.log(JSON.stringify(r));
+})();
+`;
+
+const dockerEngine = (() => {
+  if (process.env.ZAGENT_CONTAINER_RUNTIME === 'podman' || process.platform !== 'linux') return false;
+  try {
+    return !/Docker Desktop|rootless/i.test(execFileSync('docker', ['info', '--format', '{{.OperatingSystem}} {{json .SecurityOptions}}'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+  } catch {
+    return false;
+  }
+})();
+
+test('rede só da API: sem rota para fora; o proxy abre só o liberado; o MCP do zAgent responde', { skip: !posix || !dockerEngine || (!hasImage() && process.env.ZAGENT_TEST_REQUIRE_DOCKER !== '1'), timeout: 300000 }, async () => {
+  const zhome = mkdtempSync(join(tmpdir(), 'zagent-net-'));
+  const echo = netServer((c) => c.on('data', (d) => c.write('eco:' + d)));
+  const other = netServer((c) => c.end('não devia chegar'));
+  await new Promise<void>((r) => echo.listen(0, '127.0.0.1', r));
+  await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+  const ep = (echo.address() as { port: number }).port;
+  const op = (other.address() as { port: number }).port;
+  const host = await startMcpHost((id) => (id === null ? fakeProject : undefined), () => {});
+  const ct = new ContainerTarget({
+    base: join(zhome, 'containers'), image: IMAGE,
+    mcp: { port: () => host.port, listen: (h) => host.listen(h) },
+    network: () => 'api',
+    allowHosts: () => [`127.0.0.1:${ep}`],
+  });
+  try {
+    const c = await runProbe(ct, newRepo(), {
+      P_ALLOWED: `127.0.0.1:${ep}`, P_DENIED: `127.0.0.1:${op}`, P_MCP: `http://127.0.0.1:${host.port}`,
+      ...(process.env.ZAGENT_TEST_INTERNET === '1' ? { P_INTERNET: '1' } : {}),
+    }, 'net1', NET_PROBE);
+    assert.equal(c.r.proxy, true);
+    assert.notEqual(c.r.direct, 'open', 'o container saiu direto para a internet');
+    assert.match(String(c.r.allowed), /^HTTP\/1.1 200[\s\S]*eco:oi$/);
+    assert.equal(c.r.denied, 'HTTP/1.1 403 Forbidden');
+    if (process.env.ZAGENT_TEST_INTERNET === '1') assert.equal(c.r.api, 'HTTP/1.1 200 Connection Established');
+    assert.equal(c.r.mcpErr, undefined, String(c.r.mcpErr));
+    assert.equal(c.r.mcpAgent, 401);
+  } finally {
+    ct.close();
+    host.close();
+    echo.close();
+    other.close();
+    rmSync(zhome, { recursive: true, force: true });
   }
 });

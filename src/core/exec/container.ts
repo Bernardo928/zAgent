@@ -18,6 +18,7 @@ import { basename, dirname, join } from 'node:path';
 import type { AgentRef, ExecutionTarget, Launch, Workspace } from '../backends/types';
 import { NO_HOOKS, createWorktree, git, repoRoot, slug } from '../orchestrator/git';
 import { pidAlive } from '../store/lock';
+import { allowList, hostOfUrl, startEgressProxy } from './egress';
 import { secureDir } from '../util/secret';
 
 /** O container não está disponível: o agente não roda (e nunca cai para o modo Terminal). */
@@ -41,7 +42,22 @@ export interface ContainerOptions {
   distDir?: string;
   /** uid:gid dentro do container. Padrão: o seu (o root vira 1000:1000; a imagem recusa UID 0). */
   user?: string;
+  /**
+   * Rede do container (lida a cada agente). 'open': a rede padrão do runtime, com internet.
+   * 'api': rede interna sem rota para fora; só sai pelo proxy do zAgent, para os hosts liberados.
+   */
+  network?: () => 'open' | 'api';
+  /** Hosts extras liberados no modo 'api' ("host" = porta 443, ou "host:porta"). */
+  allowHosts?: () => string[];
+  /** Erros e bloqueios do proxy de saída. */
+  log?: (msg: string) => void;
 }
+
+/** Rede interna do modo 'api' (criada com --internal: sem rota para fora). */
+export const EGRESS_NETWORK = 'zagent-egress';
+/** Liberados sempre no modo 'api': a API do Claude. O resto vem de workers.allowHosts e das *_BASE_URL. */
+export const DEFAULT_API_HOSTS = ['api.anthropic.com'];
+const BASE_URL_VARS = ['ANTHROPIC_BASE_URL', 'OPENAI_BASE_URL'];
 
 /** O que o runtime respondeu: onde o container acha o host. */
 interface RuntimeInfo {
@@ -130,6 +146,8 @@ function insideGit(dir: string): boolean {
   }
 }
 
+type RunPlanEgress = { network: string; proxy: string; gateway: string };
+
 export interface RunPlan {
   /** Argumentos do `docker run` (sem o executável). */
   args: string[];
@@ -163,6 +181,8 @@ export function planRun(o: {
   identity?: { name?: string; email?: string };
   /** Valores das variáveis repassadas pelo nome (normalmente process.env). */
   hostEnv?: Record<string, string | undefined>;
+  /** Modo 'api': rede interna e o proxy de saída (no gateway dela). */
+  egress?: { network: string; proxy: string; gateway: string };
 }): RunPlan {
   const { launch, ws, agent } = o;
   const pairs: Array<[string, string]> = [[ws.cwd, WORK], [process.execPath, NODE]];
@@ -186,6 +206,12 @@ export function planRun(o: {
   else env.ZAGENT_NO_GIT = '1';
   if (o.identity?.name) env.GIT_AUTHOR_NAME = env.GIT_COMMITTER_NAME = o.identity.name;
   if (o.identity?.email) env.GIT_AUTHOR_EMAIL = env.GIT_COMMITTER_EMAIL = o.identity.email;
+  if (o.egress) {
+    // Toda saída pelo proxy; o MCP do zAgent (no gateway) vai direto. Sem rota, quem ignorar o proxy fica sem rede.
+    for (const k of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy']) env[k] = o.egress.proxy;
+    env.NO_PROXY = env.no_proxy = `${o.egress.gateway},localhost,127.0.0.1`;
+    env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';
+  }
   // Login da CLI: só pelo nome (o valor sai do ambiente do processo docker, nunca do comando).
   for (const n of launch.passEnv ?? []) {
     const v = o.hostEnv?.[n];
@@ -206,7 +232,8 @@ export function planRun(o: {
     '--pids-limit', '2048',
     '--user', o.user,
     ...(o.runtime === 'podman' ? ['--userns=keep-id'] : []),
-    // Rede padrão (bridge): nunca --network host, que abriria os serviços locais da máquina.
+    // Rede padrão (bridge) ou a interna do modo 'api'. Nunca --network host, que abriria os serviços locais.
+    ...(o.egress ? ['--network', o.egress.network] : []),
     '-v', `${mountable(join(o.dir, 'in'))}:${IN}:ro`,
     '-v', `${mountable(join(o.dir, 'out'))}:${OUT}`,
     // $HOME do container num volume só deste agente: guarda a sessão da CLI para retomar.
@@ -230,6 +257,8 @@ export class ContainerTarget implements ExecutionTarget {
   private readonly bin: string;
   private readonly image: string;
   private reaped = false;
+  /** Modo 'api': gateway da rede interna e o proxy aberto nele. */
+  private egress?: Promise<{ gateway: string; proxy: string }>;
 
   constructor(private o: ContainerOptions) {
     const env = process.env.ZAGENT_CONTAINER_RUNTIME;
@@ -295,6 +324,69 @@ export class ContainerTarget implements ExecutionTarget {
     return { spec, uid: u, gid: Number.isFinite(g) ? g : u };
   }
 
+  private mode(): 'open' | 'api' {
+    return this.o.network?.() === 'api' ? 'api' : 'open';
+  }
+
+  /** Proxy pronto (para o launch, que é síncrono). */
+  private ready?: { gateway: string; proxy: string };
+  private proxy?: { close(): void };
+
+  /** Fecha o proxy de saída (fim do hub/app; nos testes). */
+  close(): void {
+    this.proxy?.close();
+    this.proxy = this.ready = this.egress = undefined;
+  }
+
+  /**
+   * Modo 'api': garante a rede interna e abre o proxy de saída no gateway dela (uma vez). Só no Docker
+   * Engine do Linux com root: lá o host fica no gateway da rede interna. No Docker Desktop, no Docker sem
+   * root e no Podman o host não está nessa rede, e o agente ficaria sem o zAgent e sem a API.
+   */
+  private startEgress(): Promise<{ gateway: string; proxy: string }> {
+    this.egress ??= (async () => {
+      const no = (why: string) =>
+        new ContainerUnavailable(`Rede só da API ligada, mas ${why}. O agente não rodou. Troque a rede para "aberta" nas configurações ou rode no Docker Engine do Linux.`);
+      if (this.runtime !== 'docker' || process.platform !== 'linux') throw no('ela só funciona com o Docker Engine no Linux');
+      const os = this.rtSafe(['info', '--format', '{{.OperatingSystem}}']);
+      if (/Docker Desktop/i.test(os)) throw no('o Docker Desktop não põe o host na rede interna');
+      if (/rootless/i.test(this.rtSafe(['info', '--format', '{{json .SecurityOptions}}']))) throw no('o Docker sem root não põe o host na rede interna');
+      const inspect = () => this.rt(['network', 'inspect', EGRESS_NETWORK, '--format', '{{.Internal}} {{range .IPAM.Config}}{{.Gateway}} {{end}}']);
+      let out: string;
+      try {
+        out = inspect();
+      } catch {
+        this.rt(['network', 'create', '--internal', '--label', 'zagent=1', EGRESS_NETWORK]);
+        out = inspect();
+      }
+      const [internal, ...gws] = out.split(/\s+/);
+      // Uma rede com esse nome que não seja interna teria rota para fora: recusa em vez de usar.
+      if (internal !== 'true') throw no(`a rede "${EGRESS_NETWORK}" existe e não é interna (apague com: docker network rm ${EGRESS_NETWORK})`);
+      const gateway = gws.find((x) => /^\d+\.\d+\.\d+\.\d+$/.test(x));
+      if (!gateway) throw no(`a rede "${EGRESS_NETWORK}" não tem gateway IPv4`);
+      const env = process.env;
+      const allow = (host: string, port: number) =>
+        allowList([...DEFAULT_API_HOSTS, ...BASE_URL_VARS.map((k) => hostOfUrl(env[k]) ?? ''), ...(this.o.allowHosts?.() ?? [])])(host, port);
+      const p = await startEgressProxy({ host: gateway, allow, log: this.o.log }).catch((e) => {
+        throw no(`não consegui abrir o proxy de saída em ${gateway} (${(e as Error).message})`);
+      });
+      this.proxy = p;
+      this.ready = { gateway, proxy: `http://${gateway}:${p.port}` };
+      return this.ready;
+    })();
+    // Falhou: a próxima tentativa recomeça (o Docker pode ter subido nesse meio tempo).
+    this.egress.catch(() => (this.egress = undefined));
+    return this.egress;
+  }
+
+  private rtSafe(args: string[]): string {
+    try {
+      return this.rt(args);
+    } catch {
+      return '';
+    }
+  }
+
   async prepare(agent: AgentRef, project: string): Promise<Workspace | null> {
     const info = this.check();
     if (!this.reaped) {
@@ -304,9 +396,10 @@ export class ContainerTarget implements ExecutionTarget {
     }
     // Um IP abre o listener no gateway; um nome (host.docker.internal, host.containers.internal) só
     // passa a ser aceito no cabeçalho Host, e só nas rotas /agent/<id>.
+    const mcpHost = this.mode() === 'api' ? (await this.startEgress()).gateway : info.host;
     if (this.o.mcp) {
-      await this.o.mcp.listen(info.host).catch((e) => {
-        throw new ContainerUnavailable(`Não consegui abrir o zAgent para a rede do container (${info.host}): ${(e as Error).message}. O agente não rodou.`);
+      await this.o.mcp.listen(mcpHost).catch((e) => {
+        throw new ContainerUnavailable(`Não consegui abrir o zAgent para a rede do container (${mcpHost}): ${(e as Error).message}. O agente não rodou.`);
       });
     }
     const top = await repoRoot(project);
@@ -315,7 +408,13 @@ export class ContainerTarget implements ExecutionTarget {
   }
 
   launch(launch: Launch, ws: Workspace, agent: AgentRef): ChildProcess {
-    const info = this.check();
+    let info = this.check();
+    let egress: RunPlanEgress | undefined;
+    if (this.mode() === 'api') {
+      if (!this.ready) throw new ContainerUnavailable('Rede só da API: o proxy de saída não abriu (ligue "isolar" para o agente passar pela preparação). O agente não rodou.');
+      egress = { network: EGRESS_NETWORK, ...this.ready };
+      info = { host: this.ready.gateway, listen: true };
+    }
     if (this.o.mcp) void this.o.mcp.listen(info.host).catch(() => {});
     if (!ws.isolated && insideGit(ws.cwd)) {
       // Montar o checkout (com o .git) deixaria o agente plantar um hook que roda na sua máquina.
@@ -349,7 +448,7 @@ export class ContainerTarget implements ExecutionTarget {
     const plan = planRun({
       launch, ws, agent, name, dir, image: this.image, runtime: this.runtime, user: user.spec, info,
       mcpPort: this.o.mcp?.port(), distDir: hasDist ? distDir : undefined, base, identity,
-      hostEnv: process.env,
+      hostEnv: process.env, egress,
     });
     for (const f of plan.files) writeFileSync(join(dir, 'in', f.rel), f.content, { mode: f.mode, flag: 'wx' });
     // Volume com rótulo, para `zagent containers` achar e apagar. Se já existe, nada muda.

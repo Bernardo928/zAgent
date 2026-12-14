@@ -74,7 +74,15 @@ export class Hub implements HubApi {
     else if (w.target === 'container') {
       const host = this.mcpHost;
       // Sem Docker o agente falha com o motivo no card; nunca volta sozinho para o modo Terminal.
-      this.target = new ContainerTarget({ base: join(this.home, 'containers'), image: w.image, mcp: { port: () => host.port, listen: (h) => host.listen(h) } });
+      this.target = new ContainerTarget({
+        base: join(this.home, 'containers'),
+        image: w.image,
+        mcp: { port: () => host.port, listen: (h) => host.listen(h) },
+        // Lidas a cada agente: mudar nas configurações vale para o próximo.
+        network: () => this.cfg.settings.workers.network,
+        allowHosts: () => this.cfg.settings.workers.allowHosts,
+        log,
+      });
     }
     this.offApprovals = this.opts.approvals?.onChange(() => {
       this.emit({ t: 'approvals', pending: this.opts.approvals!.pending(), reviewing: this.opts.approvals!.reviewing?.() ?? [] });
@@ -273,6 +281,7 @@ export class Hub implements HubApi {
     await Promise.all([...this.projectsById.values()].map((p) => p.close()));
     this.projectsById.clear();
     this.offApprovals?.();
+    (this.target as { close?: () => void } | undefined)?.close?.();
     this.mcpHost?.close();
   }
 

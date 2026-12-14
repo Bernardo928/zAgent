@@ -113,6 +113,15 @@ const SECTIONS: Array<{ name: string; desc: string; fields: () => Field[]; foot?
           ? 'Docker/Podman e a imagem do sandbox/ são obrigatórios. Vale ao reabrir o zAgent.'
           : 'Ou ‹ container ›: isolado do que é seu (precisa de Docker; não roda no Termux).'),
       },
+      {
+        kind: 'select', label: 'Rede do container',
+        get: (s) => s.workers.network,
+        set: (s, v) => void (s.workers.network = v as 'open' | 'api'),
+        options: () => [{ v: 'open', label: 'aberta' }, { v: 'api', label: 'só a API' }],
+        note: (s) => (s.workers.network === 'api'
+          ? 'Sem internet: só api.anthropic.com e workers.allowHosts, pelo zAgent. Só Docker Engine no Linux.'
+          : 'Ou ‹ só a API ›: o agente não consegue mandar o código para outro lugar.'),
+      },
     ],
     foot: (app) => (app.settings?.workers.target === 'container'
       ? ['A guarda evita acidentes. O container é a barreira contra um agente mal-intencionado.']

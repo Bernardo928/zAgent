@@ -42,6 +42,8 @@ const SettingsPatch = z
     isolate: z.boolean(),
     workerTarget: z.enum(['terminal', 'container']),
     workerImage: z.string().regex(IMAGE_RE).max(200),
+    workerNetwork: z.enum(['open', 'api']),
+    workerAllowHosts: z.array(z.string().max(253).regex(/^[a-z0-9.-]+(:\d{1,5})?$/i)).max(20),
   })
   .partial();
 
@@ -56,6 +58,9 @@ function loadSettings(): void {
   // Arquivo editado à mão: valor estranho volta ao padrão (nunca liga o Container sem querer).
   if (settings.workerTarget !== 'container') settings.workerTarget = 'terminal';
   if (typeof settings.workerImage !== 'string' || !IMAGE_RE.test(settings.workerImage) || settings.workerImage.length > 200) delete settings.workerImage;
+  if (settings.workerNetwork !== 'api') settings.workerNetwork = 'open';
+  const hosts = settings.workerAllowHosts;
+  settings.workerAllowHosts = Array.isArray(hosts) ? hosts.filter((h) => typeof h === 'string' && /^[a-z0-9.-]+(:\d{1,5})?$/i.test(h)).slice(0, 20) : [];
 }
 
 // Modo Container: criado só quando escolhido. A imagem vale a partir do próximo alvo criado.
@@ -64,6 +69,7 @@ let containerImage = '';
 function containerTarget(): ContainerTarget {
   const image = settings.workerImage || 'zagent-sandbox';
   if (!container || containerImage !== image) {
+    container?.close();
     containerImage = image;
     container = new ContainerTarget({
       base: join(app.getPath('userData'), 'containers'),
@@ -72,6 +78,8 @@ function containerTarget(): ContainerTarget {
         port: () => mcp?.port,
         listen: (h) => (mcp ? mcp.listen(h) : Promise.reject(new Error('o servidor MCP ainda não abriu'))),
       },
+      network: () => settings.workerNetwork ?? 'open',
+      allowHosts: () => settings.workerAllowHosts ?? [],
     });
   }
   return container;
@@ -282,6 +290,7 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
   orch?.shutdown();
+  container?.close();
   term?.kill();
   mcp?.close();
 });

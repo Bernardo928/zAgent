@@ -102,6 +102,10 @@ export interface Settings {
   workerTarget?: 'terminal' | 'container';
   /** Imagem do modo Container (sandbox/Dockerfile). Padrão: zagent-sandbox. */
   workerImage?: string;
+  /** Rede do modo Container: open (internet) ou api (só a API do modelo). Padrão: open. */
+  workerNetwork?: 'open' | 'api';
+  /** Hosts extras liberados na rede api ("host" ou "host:porta"). */
+  workerAllowHosts?: string[];
 }
 
 export interface AgentEvent {

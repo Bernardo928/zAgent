@@ -441,6 +441,7 @@ $('open-settings').addEventListener('click', () => {
   (setForm.elements.namedItem('maxConcurrent') as HTMLInputElement).value = String(settings.maxConcurrent);
   (setForm.elements.namedItem('isolate') as HTMLInputElement).checked = settings.isolate;
   (setForm.elements.namedItem('workerTarget') as HTMLSelectElement).value = settings.workerTarget ?? 'terminal';
+  (setForm.elements.namedItem('workerNetwork') as HTMLSelectElement).value = settings.workerNetwork ?? 'open';
   setForm.querySelectorAll<HTMLInputElement>('[name=workerPermission]').forEach((r) => (r.checked = r.value === settings.workerPermission));
   setDlg.showModal();
 });
@@ -454,6 +455,7 @@ setDlg.addEventListener('close', async () => {
     maxConcurrent: Math.min(12, Math.max(1, Number(f.get('maxConcurrent')) || 4)),
     isolate: f.get('isolate') === 'on',
     workerTarget: f.get('workerTarget') === 'container' ? 'container' : 'terminal',
+    workerNetwork: f.get('workerNetwork') === 'api' ? 'api' : 'open',
   });
   toast('Configurações salvas. Valem para os próximos agentes.');
   if (settings.workerTarget === 'container') {

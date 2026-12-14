@@ -38,6 +38,13 @@ export const SettingsSchema = z.object({
     target: z.enum(['terminal', 'container']),
     /** Imagem do modo Container (sandbox/Dockerfile). */
     image: z.string().min(1).max(200).regex(/^[a-z0-9][a-z0-9._/:@-]*$/),
+    /**
+     * Rede do modo Container. open: com internet (padrão). api: rede interna sem saída; só a API do modelo
+     * (api.anthropic.com, as *_BASE_URL e allowHosts) pelo proxy do zAgent. Só no Docker Engine do Linux.
+     */
+    network: z.enum(['open', 'api']),
+    /** Hosts extras liberados na rede api: "host" (porta 443) ou "host:porta". Sem curingas. */
+    allowHosts: z.array(z.string().max(253).regex(/^[a-z0-9.-]+(:\d{1,5})?$/i)).max(20),
   }),
   ui: z.object({
     theme: z.string().max(40).regex(/^[a-z0-9-]+$/),
@@ -54,7 +61,7 @@ export const DEFAULT_SETTINGS: ZSettings = {
   version: 2,
   agents: { enabled: ['claude', 'opencode'], defaultMain: 'claude', defaultWorker: 'same', models: {} },
   guard: { policy: 'review', reviewer: { agent: 'claude', model: 'haiku', timeoutSec: 60 }, approvalTimeoutSec: 600 },
-  workers: { commands: 'guarded', maxConcurrent: 4, isolate: true, target: 'terminal', image: 'zagent-sandbox' },
+  workers: { commands: 'guarded', maxConcurrent: 4, isolate: true, target: 'terminal', image: 'zagent-sandbox', network: 'open', allowHosts: [] },
   ui: { theme: 'portal', intro: true, layout: 'auto', terminalPane: true },
   projects: { recent: [] },
 };

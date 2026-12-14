@@ -163,6 +163,15 @@
           >
         </label>
 
+        <label
+          >Rede do container
+          <select name="workerNetwork">
+            <option value="open">Aberta (com internet)</option>
+            <option value="api">Só a API do modelo</option>
+          </select>
+          <small>Só a API: o agente não consegue mandar o código para outro lugar. Só no Docker Engine do Linux.</small>
+        </label>
+
         <label class="check">
           <input type="checkbox" name="isolate" />
           <span
