@@ -1,6 +1,6 @@
 {
   "name": "zagent",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Workspace desktop: Claude Code principal + painel de monitoramento para cada agente paralelo.",
   "main": "dist/main.js",
