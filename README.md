@@ -174,7 +174,10 @@ rodam como você, na sua máquina. Exemplos do que ela não pega:
   (tokens do MCP). O token que aprova comandos não é entregue aos agentes por padrão: as decisões só
   saem da TUI pelo socket de controle. Mas um agente que roda código seu (`node x.js`) consegue
   chegar a ele (lendo o token do `zagent main` e abrindo um projeto para pegar o token do novo
-  monitor) e aprovar os próprios comandos. Fechar essa brecha fica para a v0.3.
+  monitor) e aprovar os próprios comandos. Só o modo **Container** (v0.3) fecha essa brecha, porque
+  tira dos agentes o acesso a `~/.zagent/run`, ao tmux e ao hub. Ele não roda no Termux: lá, a proteção
+  que vale é pôr os comandos dos paralelos em nenhum (Configurações › Comandos). Sem shell, o agente
+  não roda código próprio, mas também não roda testes. Veja [docs/plano-container.md](docs/plano-container.md).
 - Na política `Sim automático`, a guarda decide pela pasta que o agente diz estar, não pela pasta
   real depois de um `cd`; nos testes nenhum caso real escapou, mas a garantia é só dos testes.
 - O histórico `.zagent/state` de um repositório clonado não é confiável: o zAgent só usa registros que
@@ -214,7 +217,8 @@ export default [{ ignores: ['.zagent/**'] } /* , ...o resto */];
 
 ## Fica para a v0.3
 
-- Modo **Container** (agentes isolados num container, com rede e login controlados).
+- Modo **Container** (agentes isolados num container, com rede e login controlados). Plano em
+  [docs/plano-container.md](docs/plano-container.md).
 - Agentes **Codex CLI**, **Gemini CLI**, **Cursor CLI** e um agente **personalizado**.
 
 O **app desktop** (Electron, `npm start`) está congelado na v0.1: continua funcionando, mas não ganha as
