@@ -8,7 +8,7 @@ import { execFileSync, execSync, spawnSync, type ChildProcess } from 'node:child
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer as netServer } from 'node:net';
-import { homedir, hostname, tmpdir } from 'node:os';
+import { homedir, hostname, networkInterfaces as osIfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { claude } from '../../src/core/backends/claude';
@@ -161,7 +161,7 @@ test('sem Docker: o agente falha com o motivo e não roda no terminal no lugar',
   for (let i = 0; i < 100 && o.get(a.id)!.snap.status !== 'failed'; i++) await sleep(20);
   const snap = o.get(a.id)!.snap;
   assert.equal(snap.status, 'failed');
-  assert.match(snap.error ?? '', /Docker não está instalado/);
+  assert.match(snap.error ?? '', /(Docker|Podman) não está instalado/);
   assert.match(snap.error ?? '', /nem no modo Terminal/);
   await sleep(200);
   assert.ok(!existsSync(marker), 'o agente rodou no host');
@@ -448,4 +448,16 @@ test('rede só da API: sem rota para fora; o proxy abre só o liberado; o MCP do
     other.close();
     rmSync(zhome, { recursive: true, force: true });
   }
+});
+
+test('defaultRouteIPv4: acha a interface da rota padrão e o IPv4 dela', async () => {
+  const { defaultRouteIPv4 } = await import('../../src/core/exec/container');
+  const head = 'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n';
+  assert.equal(defaultRouteIPv4(head + 'eth9\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\n'), undefined);
+  const ext = Object.entries(osIfaces()).find(([, as]) => as?.some((a) => a.family === 'IPv4' && !a.internal));
+  if (ext) {
+    const ip = ext[1]!.find((a) => a.family === 'IPv4' && !a.internal)!.address;
+    assert.equal(defaultRouteIPv4(head + `${ext[0]}\t00000000\t0100A8C0\t0003\t0\t0\t0\t00000000\n`), ip);
+  }
+  assert.equal(defaultRouteIPv4(head + 'lo\t00000000\t00000000\t0001\t0\t0\t0\t00000000\n'), undefined);
 });

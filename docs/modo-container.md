@@ -85,7 +85,10 @@ Apagar faz o próximo agente começar com o `$HOME` vazio.
 - O HEAD do worktree entra por `git bundle` em `/zagent/in` (só leitura); o container clona em `/work`.
 - Ao sair (ou no `docker stop`), o `run.sh` commita o que sobrou e grava `/zagent/out/work.bundle`.
 - O host confere o pacote com `git index-pack --strict` e só avança a branch (`merge --ff-only`) sem hooks.
-- Rede: nunca `--network host`. O MCP do hub atende o container só nas rotas `/agent/<id>`.
+- Rede: nunca `--network host`. O MCP do hub atende o container só nas rotas `/agent/<id>`, com o token
+  de cada agente. No Docker Engine ele escuta no gateway da rede `bridge`. No Podman sem root ele escuta
+  no IP do host da rota padrão (é para lá que o Podman leva `host.containers.internal`), então essas
+  rotas ficam visíveis na sua rede local, ainda protegidas pelo token de cada agente.
 - Flags: `--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 2048`, `--init`, usuário
   sem root.
 

@@ -13,7 +13,7 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { chownSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { hostname, networkInterfaces } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { AgentRef, ExecutionTarget, Launch, Workspace } from '../backends/types';
 import { NO_HOOKS, createWorktree, git, repoRoot, slug } from '../orchestrator/git';
@@ -65,6 +65,27 @@ interface RuntimeInfo {
   host: string;
   /** true = o hub precisa escutar nesse IP (Linux); false = o runtime encaminha para o 127.0.0.1 do host. */
   listen: boolean;
+  /** IP do host onde o hub escuta quando `host` é um nome (Podman sem root: host.containers.internal). */
+  bind?: string;
+}
+
+/** IPv4 da interface da rota padrão (é para ele que o Podman sem root aponta host.containers.internal). */
+export function defaultRouteIPv4(routeTable?: string): string | undefined {
+  let table = routeTable;
+  if (table === undefined) {
+    try {
+      table = readFileSync('/proc/net/route', 'utf8');
+    } catch {
+      return undefined;
+    }
+  }
+  const iface = table
+    .split('\n')
+    .slice(1)
+    .map((l) => l.trim().split(/\s+/))
+    .find((f) => f[1] === '00000000' && (parseInt(f[3] ?? '0', 16) & 1) === 1)?.[0];
+  if (!iface) return undefined;
+  return networkInterfaces()[iface]?.find((a) => a.family === 'IPv4' && !a.internal)?.address;
 }
 
 interface Run {
@@ -291,7 +312,26 @@ export class ContainerTarget implements ExecutionTarget {
     }
     let info: RuntimeInfo;
     if (this.runtime === 'podman') {
-      info = { host: 'host.containers.internal', listen: false };
+      const rootless = (() => {
+        try {
+          return this.rt(['info', '--format', '{{.Host.Security.Rootless}}']) === 'true';
+        } catch {
+          return true;
+        }
+      })();
+      if (rootless) {
+        // Sem root, o Podman (pasta ou slirp4netns) leva host.containers.internal para o IP do host na
+        // rota padrão, não para o 127.0.0.1: o hub escuta nesse IP, só para as rotas /agent/<id>.
+        const ip = defaultRouteIPv4();
+        if (!ip) throw new ContainerUnavailable('Podman sem root: não achei o IP do host na rota padrão, então o agente não teria como falar com o zAgent. O agente não rodou.');
+        info = { host: 'host.containers.internal', listen: true, bind: ip };
+      } else {
+        const gw = this.rt(['network', 'inspect', 'podman', '--format', '{{range .Subnets}}{{.Gateway}} {{end}}'])
+          .split(/\s+/)
+          .find((x) => /^\d+\.\d+\.\d+\.\d+$/.test(x));
+        if (!gw) throw new ContainerUnavailable('Não achei o gateway da rede "podman": o agente não teria como falar com o zAgent.');
+        info = { host: gw, listen: true };
+      }
     } else {
       const os = (() => {
         try {
@@ -396,10 +436,13 @@ export class ContainerTarget implements ExecutionTarget {
     }
     // Um IP abre o listener no gateway; um nome (host.docker.internal, host.containers.internal) só
     // passa a ser aceito no cabeçalho Host, e só nas rotas /agent/<id>.
-    const mcpHost = this.mode() === 'api' ? (await this.startEgress()).gateway : info.host;
+    const api = this.mode() === 'api';
+    const mcpHost = api ? (await this.startEgress()).gateway : info.host;
     if (this.o.mcp) {
-      await this.o.mcp.listen(mcpHost).catch((e) => {
-        throw new ContainerUnavailable(`Não consegui abrir o zAgent para a rede do container (${mcpHost}): ${(e as Error).message}. O agente não rodou.`);
+      const mcp = this.o.mcp;
+      const binds = api || !info.bind ? [mcpHost] : [info.bind, mcpHost];
+      await Promise.all(binds.map((h) => mcp.listen(h))).catch((e) => {
+        throw new ContainerUnavailable(`Não consegui abrir o zAgent para a rede do container (${binds.join(', ')}): ${(e as Error).message}. O agente não rodou.`);
       });
     }
     const top = await repoRoot(project);
@@ -415,7 +458,7 @@ export class ContainerTarget implements ExecutionTarget {
       egress = { network: EGRESS_NETWORK, ...this.ready };
       info = { host: this.ready.gateway, listen: true };
     }
-    if (this.o.mcp) void this.o.mcp.listen(info.host).catch(() => {});
+    if (this.o.mcp) for (const h of info.bind ? [info.bind, info.host] : [info.host]) void this.o.mcp.listen(h).catch(() => {});
     if (!ws.isolated && insideGit(ws.cwd)) {
       // Montar o checkout (com o .git) deixaria o agente plantar um hook que roda na sua máquina.
       throw new ContainerUnavailable('No modo Container o agente precisa do worktree isolado (configuração "isolar" ligada).');
