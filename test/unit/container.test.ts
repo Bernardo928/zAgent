@@ -24,6 +24,8 @@ import type { Settings } from '../../src/core/types';
 const posix = process.platform !== 'win32';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const IMAGE = process.env.ZAGENT_TEST_IMAGE || 'zagent-sandbox';
+// ZAGENT_CONTAINER_RUNTIME=podman roda os mesmos testes com o Podman (job container-podman do CI).
+const RT_BIN = process.env.ZAGENT_CONTAINER_RUNTIME === 'podman' ? 'podman' : 'docker';
 
 function newRepo(): string {
   const root = mkdtempSync(join(tmpdir(), 'zagent-ct-'));
@@ -62,7 +64,7 @@ test('importBundle: avança só com objetos válidos e recusa commit malformado'
 
 function hasImage(): boolean {
   try {
-    execFileSync('docker', ['image', 'inspect', IMAGE], { stdio: 'ignore', timeout: 10000 });
+    execFileSync(RT_BIN, ['image', 'inspect', IMAGE], { stdio: 'ignore', timeout: 10000 });
     return true;
   } catch {
     return false;
@@ -314,7 +316,7 @@ test('isolamento: Terminal alcança token e socket do hub; Container não alcan�
 });
 
 test('órfãos: some o container de dono morto; o de dono vivo e o sem dono ficam (sem --yes)', { skip: !posix || (!hasImage() && process.env.ZAGENT_TEST_REQUIRE_DOCKER !== '1'), timeout: 120000 }, async () => {
-  const bin = process.env.ZAGENT_CONTAINER_RUNTIME === 'podman' ? 'podman' : 'docker';
+  const bin = RT_BIN;
   const dead = execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
   const tag = Math.random().toString(36).slice(2, 8);
   const mk = (n: string, owner?: string) =>

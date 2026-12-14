@@ -63,7 +63,35 @@ jobs:
           --build-arg USER_UID="$(id -u)" --build-arg USER_GID="$(id -g)"
           --build-arg SKIP_CLAUDE=1 --build-arg SKIP_OPENCODE=1 --build-arg SKIP_CODEX=1 --build-arg SKIP_GEMINI=1
           sandbox
-      - run: npm test -- container
+      - run: npm test -- container egress switch
+        env:
+          ZAGENT_TEST_REQUIRE_DOCKER: '1'
+          # O teste da rede só da API também confere que api.anthropic.com passa pelo proxy (só o CONNECT, sem token).
+          ZAGENT_TEST_INTERNET: '1'
+
+  # Os mesmos testes com o Podman (sem root, --userns=keep-id). A rede só da API não roda no Podman: o teste dela pula.
+  container-podman:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      ZAGENT_CONTAINER_RUNTIME: podman
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: tmux e podman
+        run: sudo apt-get update && sudo apt-get install -y tmux podman && podman --version
+      - run: npm ci
+      - run: npm run build
+      - name: imagem zagent-sandbox (sem as CLIs)
+        run: >
+          podman build -t zagent-sandbox
+          --build-arg USER_UID="$(id -u)" --build-arg USER_GID="$(id -g)"
+          --build-arg SKIP_CLAUDE=1 --build-arg SKIP_OPENCODE=1 --build-arg SKIP_CODEX=1 --build-arg SKIP_GEMINI=1
+          sandbox
+      - run: npm test -- container switch
         env:
           ZAGENT_TEST_REQUIRE_DOCKER: '1'
 
